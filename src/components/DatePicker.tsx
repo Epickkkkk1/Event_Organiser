@@ -3,6 +3,7 @@
 import { Calendar, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import { cx } from '@/components/ui';
 import {
   addDays,
   formatDeadline,
@@ -35,7 +36,7 @@ function CalendarGrid({ min, max, selectedDate, lang, onSelectDate }: BaseCalend
     const [y, m] = target.split('-').map(Number);
     setViewYear(y);
     setViewMonth(m - 1);
-  }, [selectedDate]);
+  }, [selectedDate, min, max, today]);
 
   const monthNames = getMonthNames(lang);
   const compactDays = getCompactDayNames(lang);
@@ -70,30 +71,33 @@ function CalendarGrid({ min, max, selectedDate, lang, onSelectDate }: BaseCalend
     lang === 'zh' ? `${viewYear}年 ${monthNames[viewMonth]}` : `${monthNames[viewMonth]} ${viewYear}`;
 
   return (
-    <div className="space-y-2">
+    <div className="space-y-2.5">
       <div className="flex items-center justify-between gap-2">
         <button
           type="button"
           onClick={prevMonth}
           aria-label="Previous month"
-          className="p-1 rounded border border-[var(--border)] bg-[var(--content)] hover-soft-blue text-[var(--foreground)] cursor-pointer transition-colors"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:border-brand-600 hover:bg-brand-50 hover:text-brand-800 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-200 dark:hover:bg-teal-950/60 dark:hover:text-teal-300 cursor-pointer transition-colors"
         >
-          <ChevronLeft className="w-3.5 h-3.5" />
+          <ChevronLeft className="h-4 w-4" />
         </button>
-        <span className="text-xs font-semibold text-[var(--foreground)]">{headerTitle}</span>
+        <span className="text-xs font-semibold text-slate-900 dark:text-slate-100">{headerTitle}</span>
         <button
           type="button"
           onClick={nextMonth}
           aria-label="Next month"
-          className="p-1 rounded border border-[var(--border)] bg-[var(--content)] hover-soft-blue text-[var(--foreground)] cursor-pointer transition-colors"
+          className="inline-flex h-8 w-8 items-center justify-center rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:border-brand-600 hover:bg-brand-50 hover:text-brand-800 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-200 dark:hover:bg-teal-950/60 dark:hover:text-teal-300 cursor-pointer transition-colors"
         >
-          <ChevronRight className="w-3.5 h-3.5" />
+          <ChevronRight className="h-4 w-4" />
         </button>
       </div>
 
       <div className="grid grid-cols-7 gap-1">
         {compactDays.map((d, idx) => (
-          <div key={idx} className="text-center text-xs font-semibold text-[var(--muted-foreground)] py-0.5">
+          <div
+            key={idx}
+            className="py-0.5 text-center text-[11px] font-semibold text-slate-500 dark:text-slate-400"
+          >
             {d}
           </div>
         ))}
@@ -103,7 +107,7 @@ function CalendarGrid({ min, max, selectedDate, lang, onSelectDate }: BaseCalend
         {cells.map((dateStr) => {
           const [cy, cm, cd] = dateStr.split('-').map(Number);
           const inCurrentMonth = cy === viewYear && cm - 1 === viewMonth;
-          const isDisabled = (min && dateStr < min) || (max && dateStr > max) ? true : false;
+          const isDisabled = Boolean((min && dateStr < min) || (max && dateStr > max));
           const isSelected = dateStr === selectedDate;
           const isToday = dateStr === today;
 
@@ -113,20 +117,20 @@ function CalendarGrid({ min, max, selectedDate, lang, onSelectDate }: BaseCalend
               type="button"
               disabled={isDisabled}
               onClick={() => onSelectDate(dateStr)}
-              className={`h-7 rounded text-xs font-medium transition-colors ${
+              className={cx(
+                'h-8 rounded-lg text-xs font-medium transition-colors',
                 isDisabled
-                  ? 'opacity-25 cursor-not-allowed text-[var(--muted-foreground)]'
+                  ? 'cursor-not-allowed text-slate-300 dark:text-slate-600'
                   : isSelected
-                  ? 'bg-[var(--primary)] text-[var(--primary-foreground)] cursor-pointer'
+                  ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600 cursor-pointer'
                   : inCurrentMonth
-                  ? 'text-[var(--foreground)] hover-soft-blue cursor-pointer'
-                  : 'text-[var(--muted-foreground)] opacity-55 hover-soft-blue cursor-pointer'
-              }`}
-              style={
-                isToday && !isSelected && !isDisabled
-                  ? { boxShadow: 'inset 0 0 0 1px var(--link)' }
-                  : undefined
-              }
+                  ? 'text-slate-800 hover:bg-brand-50 hover:text-brand-800 dark:text-slate-100 dark:hover:bg-teal-950/60 dark:hover:text-teal-200 cursor-pointer'
+                  : 'text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:text-slate-500 dark:hover:bg-[#1d2634] dark:hover:text-slate-300 cursor-pointer',
+                isToday &&
+                  !isSelected &&
+                  !isDisabled &&
+                  'ring-1 ring-inset ring-brand-600 dark:ring-teal-400'
+              )}
             >
               {cd}
             </button>
@@ -145,7 +149,7 @@ interface PopoverPos {
 
 function computePopoverPosition(triggerEl: HTMLElement, estHeight: number): PopoverPos {
   const rect = triggerEl.getBoundingClientRect();
-  const width = 276;
+  const width = 284;
   const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
   const spaceBelow = window.innerHeight - rect.bottom;
   if (spaceBelow >= estHeight + 8 || spaceBelow >= rect.top) {
@@ -164,7 +168,15 @@ interface DatePickerProps {
   ariaLabel?: string;
 }
 
-export function DatePicker({ value, onChange, min, max, lang, compact = false, ariaLabel }: DatePickerProps) {
+export function DatePicker({
+  value,
+  onChange,
+  min,
+  max,
+  lang,
+  compact = false,
+  ariaLabel,
+}: DatePickerProps) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<PopoverPos>({ left: 0, top: 0 });
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -172,7 +184,7 @@ export function DatePicker({ value, onChange, min, max, lang, compact = false, a
 
   const toggleOpen = () => {
     if (!open && triggerRef.current) {
-      setPos(computePopoverPosition(triggerRef.current, 280));
+      setPos(computePopoverPosition(triggerRef.current, 300));
     }
     setOpen((prev) => !prev);
   };
@@ -210,17 +222,24 @@ export function DatePicker({ value, onChange, min, max, lang, compact = false, a
         ref={triggerRef}
         type="button"
         aria-label={ariaLabel}
+        aria-expanded={open}
         onClick={toggleOpen}
-        className={`w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] hover-soft-blue ${
-          compact ? 'px-2 py-1' : 'px-3 py-2'
-        } text-xs flex items-center justify-between gap-1.5 transition-colors cursor-pointer`}
+        className={cx(
+          'w-full rounded-lg border border-slate-300 bg-white text-slate-900 hover:border-brand-600 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:hover:border-teal-500 flex items-center justify-between gap-2 transition-colors cursor-pointer',
+          compact ? 'px-2.5 py-1.5 text-xs' : 'min-h-[42px] px-3 py-2 text-sm'
+        )}
       >
-        <span className={`truncate ${value ? 'text-[var(--foreground)]' : 'text-[var(--muted-foreground)]'}`}>
+        <span
+          className={cx(
+            'truncate',
+            value ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'
+          )}
+        >
           {displayLabel}
         </span>
-        <span className="inline-flex items-center gap-1 shrink-0 text-[var(--muted-foreground)]">
-          <Calendar className="w-3.5 h-3.5" />
-          <ChevronDown className="w-3 h-3" />
+        <span className="inline-flex items-center gap-1 shrink-0 text-slate-400 dark:text-slate-500">
+          <Calendar className="h-4 w-4" aria-hidden="true" />
+          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
         </span>
       </button>
 
@@ -229,7 +248,7 @@ export function DatePicker({ value, onChange, min, max, lang, compact = false, a
         createPortal(
           <div
             ref={popoverRef}
-            className="fixed z-[100] w-[276px] rounded-xl border border-[var(--border)] bg-[var(--card)] p-3"
+            className="fixed z-[100] w-[284px] rounded-xl border border-slate-200 bg-white p-3.5 shadow-lg dark:border-[#242e3d] dark:bg-[#161d27]"
             style={{
               left: `${pos.left}px`,
               top: pos.top !== undefined ? `${pos.top}px` : undefined,
@@ -276,7 +295,7 @@ export function DateTimePicker({ value, onChange, max, lang, ariaLabel }: DateTi
 
   const toggleOpen = () => {
     if (!open && triggerRef.current) {
-      setPos(computePopoverPosition(triggerRef.current, 345));
+      setPos(computePopoverPosition(triggerRef.current, 370));
     }
     setOpen((prev) => !prev);
   };
@@ -332,15 +351,21 @@ export function DateTimePicker({ value, onChange, max, lang, ariaLabel }: DateTi
         ref={triggerRef}
         type="button"
         aria-label={ariaLabel}
+        aria-expanded={open}
         onClick={toggleOpen}
-        className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] hover-soft-blue px-3 py-2 text-xs flex items-center justify-between gap-1.5 transition-colors cursor-pointer"
+        className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 hover:border-brand-600 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:hover:border-teal-500 flex items-center justify-between gap-2 transition-colors cursor-pointer"
       >
-        <span className={`truncate ${value ? 'text-[var(--foreground)]' : 'text-[var(--muted-foreground)]'}`}>
+        <span
+          className={cx(
+            'truncate',
+            value ? 'text-slate-900 dark:text-slate-100' : 'text-slate-400 dark:text-slate-500'
+          )}
+        >
           {displayText}
         </span>
-        <span className="inline-flex items-center gap-1 shrink-0 text-[var(--muted-foreground)]">
-          <Calendar className="w-3.5 h-3.5" />
-          <ChevronDown className="w-3 h-3" />
+        <span className="inline-flex items-center gap-1 shrink-0 text-slate-400 dark:text-slate-500">
+          <Calendar className="h-4 w-4" aria-hidden="true" />
+          <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
         </span>
       </button>
 
@@ -349,7 +374,7 @@ export function DateTimePicker({ value, onChange, max, lang, ariaLabel }: DateTi
         createPortal(
           <div
             ref={popoverRef}
-            className="fixed z-[100] w-[276px] rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 space-y-2.5"
+            className="fixed z-[100] w-[284px] rounded-xl border border-slate-200 bg-white p-3.5 shadow-lg space-y-3 dark:border-[#242e3d] dark:bg-[#161d27]"
             style={{
               left: `${pos.left}px`,
               top: pos.top !== undefined ? `${pos.top}px` : undefined,
@@ -363,13 +388,15 @@ export function DateTimePicker({ value, onChange, max, lang, ariaLabel }: DateTi
               onSelectDate={handleDateSelect}
             />
 
-            <div className="pt-2 border-t border-[var(--card-border)] flex items-center justify-between gap-2 text-xs">
-              <span className="text-[var(--muted-foreground)] font-medium">{lang === 'zh' ? '時間' : 'Time'}</span>
+            <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-2.5 text-xs dark:border-[#242e3d]">
+              <span className="font-medium text-slate-600 dark:text-slate-400">
+                {lang === 'zh' ? '時間' : 'Time'}
+              </span>
               <div className="flex items-center gap-1">
                 <select
                   value={hourStr || '23'}
                   onChange={(e) => handleTimeChange(e.target.value, minStr || '59')}
-                  className="rounded border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-2 py-1 text-xs"
+                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100"
                 >
                   {hours.map((h) => (
                     <option key={h} value={h}>
@@ -377,11 +404,11 @@ export function DateTimePicker({ value, onChange, max, lang, ariaLabel }: DateTi
                     </option>
                   ))}
                 </select>
-                <span className="text-[var(--muted-foreground)]">:</span>
+                <span className="text-slate-400">:</span>
                 <select
                   value={minStr || '59'}
                   onChange={(e) => handleTimeChange(hourStr || '23', e.target.value)}
-                  className="rounded border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-2 py-1 text-xs"
+                  className="rounded-lg border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100"
                 >
                   {mins.map((m) => (
                     <option key={m} value={m}>
@@ -392,21 +419,21 @@ export function DateTimePicker({ value, onChange, max, lang, ariaLabel }: DateTi
               </div>
             </div>
 
-            <div className="flex items-center justify-between gap-2 pt-1 border-t border-[var(--card-border)] text-xs">
+            <div className="flex items-center justify-between gap-2 border-t border-slate-200 pt-2.5 text-xs dark:border-[#242e3d]">
               <button
                 type="button"
                 onClick={() => {
                   onChange('');
                   setOpen(false);
                 }}
-                className="px-2.5 py-1 rounded border border-[var(--border)] hover-soft-blue text-[var(--muted-foreground)] transition-colors cursor-pointer"
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-medium text-slate-700 hover:bg-slate-50 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-300 dark:hover:bg-[#1d2634] transition-colors cursor-pointer"
               >
                 {lang === 'zh' ? '清除' : 'Clear'}
               </button>
               <button
                 type="button"
                 onClick={() => setOpen(false)}
-                className="px-3 py-1 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium hover:opacity-90 cursor-pointer"
+                className="rounded-lg bg-brand-700 px-3.5 py-1.5 font-medium text-white hover:bg-brand-800 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer"
               >
                 {lang === 'zh' ? '完成' : 'Done'}
               </button>
