@@ -1,6 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { Alert, Button, Card, cx } from '@/components/ui';
 import { CalendarPanel } from './event/CalendarPanel';
 import { ConfirmSliceModal } from './event/ConfirmSliceModal';
 import { ConsensusStrip } from './event/ConsensusStrip';
@@ -11,26 +13,22 @@ import { ParticipantsTab } from './event/ParticipantsTab';
 import { TopBar } from './event/TopBar';
 import { computeConsensus, ruleCoversCell } from '@/lib/consensus';
 import { getDateRangeArray, parseCellKey } from '@/lib/dates';
-import { createTranslator } from '@/lib/i18n';
-import { getBrowserSupabaseClient } from '@/lib/supabaseClient';
 import {
   loadEventCreds,
   loadSavedRoutines,
-  loadStoredProfile,
   recordRecentEvent,
   saveEventCreds,
   saveRoutines,
   saveStoredProfile,
 } from '@/lib/localProfile';
+import { getBrowserSupabaseClient } from '@/lib/supabaseClient';
 import type {
   ConsensusMatch,
   DurationMode,
   EventResponseDTO,
-  Lang,
   ParticipantDTO,
   RecurringRule,
   SavedRoutine,
-  ThemeMode,
   ViewMode,
 } from '@/lib/types';
 
@@ -46,9 +44,8 @@ interface ToastItem {
 }
 
 export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
+  const { lang, t } = useAppPreferences();
   const [data, setData] = useState<EventResponseDTO>(initialData);
-  const [lang, setLang] = useState<Lang>('en');
-  const [theme, setTheme] = useState<ThemeMode>('dark');
   const [rightTab, setRightTab] = useState<'participants' | 'mySchedule'>('participants');
   const [mobileTab, setMobileTab] = useState<'calendar' | 'participants' | 'mySchedule'>('calendar');
 
@@ -89,8 +86,6 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     snapshotRules: [],
   });
 
-  const t = useMemo(() => createTranslator(lang), [lang]);
-
   const showToast = useCallback((msg: string, tone: 'info' | 'success' | 'warning' = 'info') => {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev, { id, msg, tone }]);
@@ -127,17 +122,8 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     [eventId, showToast, t]
   );
 
-  // Initialize profile, credentials, ?host= token capture, and initial personalized fetch
+  // Initialize credentials, ?host= token capture, saved routines, and initial personalized fetch
   useEffect(() => {
-    const profile = loadStoredProfile();
-    if (profile.lang === 'zh' || profile.lang === 'en') {
-      setLang(profile.lang);
-      document.documentElement.lang = profile.lang === 'zh' ? 'zh-Hant' : 'en';
-    }
-    if (profile.theme === 'light' || profile.theme === 'dark') {
-      setTheme(profile.theme);
-      document.documentElement.classList.toggle('light', profile.theme === 'light');
-    }
     setSavedRoutines(loadSavedRoutines());
 
     let loadedCreds = loadEventCreds(eventId);
@@ -438,21 +424,6 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     };
   }, [activeUser, persistParticipantUpdate, showToast, t]);
 
-  // Top-level Handlers
-  const toggleLang = () => {
-    const next: Lang = lang === 'en' ? 'zh' : 'en';
-    setLang(next);
-    document.documentElement.lang = next === 'zh' ? 'zh-Hant' : 'en';
-    saveStoredProfile({ lang: next });
-  };
-
-  const toggleTheme = () => {
-    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    document.documentElement.classList.toggle('light', next === 'light');
-    saveStoredProfile({ theme: next });
-  };
-
   const handleShareLink = async () => {
     const shareUrl = `${window.location.origin}/e/${eventId}`;
     try {
@@ -590,7 +561,7 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
       });
       setCreds(nextCreds);
       credsRef.current = nextCreds;
-      saveStoredProfile({ name, color, lang, theme });
+      saveStoredProfile({ name, color });
       setShowJoinModal(false);
       setRightTab('mySchedule');
       setMobileTab('mySchedule');
@@ -720,14 +691,12 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
   const spotlightId = hoverSpotlightId || pinnedSpotlightId;
 
   const calendarSection = (
-    <div className="space-y-3 min-w-0">
+    <div className="space-y-3.5 min-w-0">
       <ConsensusStrip
         event={data.event}
         consensus={consensus}
         isHost={data.viewer.isHost}
-        lang={lang}
         previewMatchId={previewMatchId}
-        t={t}
         onTogglePreview={(id) => setPreviewMatchId((prev) => (prev === id ? null : id))}
         onClearPreview={() => setPreviewMatchId(null)}
         onConfirmMatch={handleConfirmMatch}
@@ -742,9 +711,7 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         viewMode={viewMode}
         spotlightId={spotlightId}
         previewMatch={previewMatch}
-        lang={lang}
         isDragging={isDragging}
-        t={t}
         onSetViewMode={setViewMode}
         onClearSpotlight={() => {
           setPinnedSpotlightId(null);
@@ -763,11 +730,9 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
       participants={data.participants}
       activeUser={activeUser}
       isHost={data.viewer.isHost}
-      lang={lang}
       spotlightId={spotlightId}
       previewMatch={previewMatch}
       localRequiredOverrides={localRequiredOverrides}
-      t={t}
       onHoverParticipant={setHoverSpotlightId}
       onPinSpotlight={setPinnedSpotlightId}
       onHighlightOnMobileCalendar={(pid) => {
@@ -792,9 +757,7 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     <MyScheduleTab
       event={data.event}
       activeUser={activeUser}
-      lang={lang}
       savedRoutines={savedRoutines}
-      t={t}
       onOpenJoinModal={() => setShowJoinModal(true)}
       onUpdateProfile={(name, color) => {
         if (!activeUser) return;
@@ -850,125 +813,137 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
   );
 
   return (
-    <div className="max-w-[1440px] mx-auto px-3 sm:px-5 py-3 sm:py-4 space-y-3">
+    <div className="space-y-4">
       {!activeUser && (
-        <div
-          className="rounded-lg border border-[var(--primary)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-          style={{ background: 'color-mix(in srgb, var(--primary) 10%, var(--card))' }}
+        <Alert
+          kind="info"
+          action={
+            <Button variant="primary" size="sm" onClick={() => setShowJoinModal(true)}>
+              {t('joinBannerBtn')}
+            </Button>
+          }
         >
-          <span className="text-[var(--foreground)]">{t('joinBannerGuest')}</span>
-          <button
-            type="button"
-            onClick={() => setShowJoinModal(true)}
-            className="px-3 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer"
-          >
-            {t('joinBannerBtn')}
-          </button>
-        </div>
+          {t('joinBannerGuest')}
+        </Alert>
       )}
 
       <TopBar
         event={data.event}
         isHost={data.viewer.isHost}
-        lang={lang}
-        theme={theme}
-        t={t}
-        onToggleLang={toggleLang}
-        onToggleTheme={toggleTheme}
         onShareLink={handleShareLink}
         onOpenEdit={() => setShowEditModal(true)}
       />
 
-      {/* Mobile 3-tab navigation (< lg) */}
-      <div className="grid lg:hidden grid-cols-3 rounded-lg border border-[var(--border)] bg-[var(--card)] p-0.5 text-xs">
+      {/* Mobile 3-tab navigation (< lg), sits cleanly above AppShell's fixed bottom tab bar */}
+      <div
+        role="tablist"
+        aria-label="Event workspace sections"
+        className="grid lg:hidden grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-xs dark:border-[#242e3d] dark:bg-[#161d27]"
+      >
         <button
           type="button"
+          role="tab"
+          aria-selected={mobileTab === 'calendar'}
           onClick={() => setMobileTab('calendar')}
-          className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+          className={cx(
+            'min-h-[44px] px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer',
             mobileTab === 'calendar'
-              ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-              : 'text-[var(--muted-foreground)] tab-soft-blue'
-          }`}
+              ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#1d2634]'
+          )}
         >
           {t('mobileTabCalendar')}
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={mobileTab === 'participants'}
           onClick={() => setMobileTab('participants')}
-          className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+          className={cx(
+            'min-h-[44px] px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer',
             mobileTab === 'participants'
-              ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-              : 'text-[var(--muted-foreground)] tab-soft-blue'
-          }`}
+              ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#1d2634]'
+          )}
         >
           {t('tabParticipants', { n: data.participants.length })}
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={mobileTab === 'mySchedule'}
           onClick={() => setMobileTab('mySchedule')}
-          className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+          className={cx(
+            'min-h-[44px] px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1',
             mobileTab === 'mySchedule'
-              ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-              : 'text-[var(--muted-foreground)] tab-soft-blue'
-          }`}
+              ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#1d2634]'
+          )}
         >
-          {t('tabMySchedule')}
+          <span>{t('tabMySchedule')}</span>
           {activeUser?.status === 'pending' && (
-            <span className="ml-1 inline-block w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--warning)' }} />
+            <span className="inline-block w-2 h-2 rounded-full bg-amber-500" aria-hidden="true" />
           )}
         </button>
       </div>
 
       {/* Desktop 2-column layout (lg+) */}
-      <main className="hidden lg:grid lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px] gap-3 items-start">
-        <section>{calendarSection}</section>
-        <aside className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-3.5 flex flex-col space-y-3 h-fit">
-          <div className="grid grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--content)] p-0.5 text-xs">
+      <div className="hidden lg:grid lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px] gap-4 items-start">
+        <section aria-label={t('mobileTabCalendar')}>{calendarSection}</section>
+        <aside>
+          <Card padding="sm" className="flex flex-col space-y-3 h-fit">
+          <div
+            role="tablist"
+            aria-label="Sidebar panels"
+            className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-[#2c384a] dark:bg-[#131922]"
+          >
             <button
               type="button"
+              role="tab"
+              aria-selected={rightTab === 'participants'}
               onClick={() => setRightTab('participants')}
-              className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+              className={cx(
+                'min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer',
                 rightTab === 'participants'
-                  ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                  : 'text-[var(--muted-foreground)] tab-soft-blue'
-              }`}
+                  ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              )}
             >
               {t('tabParticipants', { n: data.participants.length })}
             </button>
             <button
               type="button"
+              role="tab"
+              aria-selected={rightTab === 'mySchedule'}
               onClick={() => setRightTab('mySchedule')}
-              className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+              className={cx(
+                'min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1',
                 rightTab === 'mySchedule'
-                  ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                  : 'text-[var(--muted-foreground)] tab-soft-blue'
-              }`}
+                  ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              )}
             >
-              {t('tabMySchedule')}
+              <span>{t('tabMySchedule')}</span>
               {activeUser?.status === 'pending' && (
-                <span className="ml-1 inline-block w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--warning)' }} />
+                <span className="inline-block w-2 h-2 rounded-full bg-amber-500" aria-hidden="true" />
               )}
             </button>
           </div>
           {rightTab === 'participants' ? participantsPanel : mySchedulePanel}
+          </Card>
         </aside>
-      </main>
+      </div>
 
       {/* Mobile active tab content (< lg) */}
-      <main className="lg:hidden">
+      <div className="lg:hidden pb-safe">
         {mobileTab === 'calendar' && calendarSection}
-        {mobileTab === 'participants' && (
-          <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-3">{participantsPanel}</div>
-        )}
-        {mobileTab === 'mySchedule' && (
-          <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-3">{mySchedulePanel}</div>
-        )}
-      </main>
+        {mobileTab === 'participants' && <Card padding="sm">{participantsPanel}</Card>}
+        {mobileTab === 'mySchedule' && <Card padding="sm">{mySchedulePanel}</Card>}
+      </div>
 
       {showJoinModal && (
         <JoinModal
           participants={data.participants}
-          t={t}
           onClose={() => setShowJoinModal(false)}
           onJoin={handleJoinGuest}
           onRejoin={handleRejoin}
@@ -979,8 +954,6 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         <EditEventModal
           event={data.event}
           hostToken={creds.hostToken || null}
-          lang={lang}
-          t={t}
           onClose={() => setShowEditModal(false)}
           onSave={handleSaveEventEdits}
           onCopyHostLink={handleCopyHostLink}
@@ -992,29 +965,36 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         <ConfirmSliceModal
           event={data.event}
           candidate={confirmSliceCandidate}
-          lang={lang}
-          t={t}
           onClose={() => setConfirmSliceCandidate(null)}
           onPickKeys={executeConfirmKeys}
         />
       )}
 
       {toasts.length > 0 && (
-        <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none">
+        <div className="fixed bottom-20 right-4 md:bottom-5 z-50 flex flex-col gap-2 pointer-events-none pb-safe">
           {toasts.map((item) => {
-            const borderColor =
+            const dotClass =
               item.tone === 'success'
-                ? 'var(--success)'
+                ? 'bg-emerald-600 dark:bg-emerald-400'
                 : item.tone === 'warning'
-                ? 'var(--warning)'
-                : 'var(--primary)';
+                ? 'bg-amber-500 dark:bg-amber-400'
+                : 'bg-brand-700 dark:bg-teal-400';
+            const borderClass =
+              item.tone === 'success'
+                ? 'border-emerald-300 dark:border-emerald-700'
+                : item.tone === 'warning'
+                ? 'border-amber-300 dark:border-amber-700'
+                : 'border-brand-600/40 dark:border-teal-700';
             return (
               <div
                 key={item.id}
-                className="pointer-events-auto px-3.5 py-2 rounded-lg bg-[var(--card)] border text-xs text-[var(--foreground)] flex items-center gap-2"
-                style={{ borderColor }}
+                role="status"
+                className={cx(
+                  'pointer-events-auto px-3.5 py-2.5 rounded-xl bg-white border shadow-lg text-xs font-medium text-slate-900 flex items-center gap-2 dark:bg-[#161d27] dark:text-slate-100',
+                  borderClass
+                )}
               >
-                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: borderColor }} />
+                <span className={cx('w-2 h-2 rounded-full shrink-0', dotClass)} />
                 <span>{item.msg}</span>
               </div>
             );
