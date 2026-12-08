@@ -151,3 +151,16 @@ BEGIN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.event_signals;
   END IF;
 END $$;
+
+-- Explicit table grants (required on newer Supabase projects where new tables
+-- do not automatically grant privileges to service_role / anon).
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.users,
+  public.user_routines,
+  public.events,
+  public.participants,
+  public.recurring_rules,
+  public.event_signals
+  TO service_role;
+GRANT SELECT ON TABLE public.event_signals TO anon, authenticated;
