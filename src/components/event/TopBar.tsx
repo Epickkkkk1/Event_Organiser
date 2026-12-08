@@ -1,15 +1,28 @@
 'use client';
 
-import { AlertTriangle, ArrowLeft, Calendar, Clock, Link2, Lock, MapPin, Pencil, Server } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Calendar,
+  Clock,
+  ExternalLink,
+  Link2,
+  Lock,
+  MapPin,
+  Pencil,
+  Send,
+  Server,
+} from 'lucide-react';
 import Link from 'next/link';
+import { useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { UserAvatar } from '@/components/UserAvatar';
-import { Badge, Button, Card } from '@/components/ui';
+import { Alert, Badge, Button, Card } from '@/components/ui';
 import { formatDateSpan, formatDeadline, formatMinutes } from '@/lib/dates';
-import type { EventDTO } from '@/lib/types';
+import type { EventWithDiscord } from '@/lib/discordFormat';
 
 interface TopBarProps {
-  event: EventDTO;
+  event: EventWithDiscord;
   hostAvatarUrl?: string | null;
   hostColor?: string | null;
   isHost: boolean;
@@ -26,6 +39,53 @@ export function TopBar({
   onOpenEdit,
 }: TopBarProps) {
   const { lang, t } = useAppPreferences();
+  const [postingDiscord, setPostingDiscord] = useState(false);
+  const [discordPrompt, setDiscordPrompt] = useState<{
+    kind: 'info' | 'success' | 'warning' | 'error';
+    msg: string;
+    showEditAction?: boolean;
+  } | null>(null);
+
+  const handleAnnounceDiscord = async () => {
+    if (!event.discordChannelId) {
+      setDiscordPrompt({
+        kind: 'info',
+        msg: t('discordNoChannelPrompt'),
+        showEditAction: true,
+      });
+      return;
+    }
+
+    setPostingDiscord(true);
+    setDiscordPrompt(null);
+    try {
+      const res = await fetch(`/api/events/${event.id}/discord/announce`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ channelId: event.discordChannelId }),
+      });
+      if (!res.ok) {
+        const errData = (await res.json().catch(() => null)) as { message?: string } | null;
+        setDiscordPrompt({
+          kind: 'error',
+          msg: errData?.message || t('discordAnnounceFailed'),
+        });
+      } else {
+        setDiscordPrompt({
+          kind: 'success',
+          msg: t('discordAnnounceSuccess'),
+        });
+      }
+    } catch {
+      setDiscordPrompt({
+        kind: 'error',
+        msg: t('discordAnnounceFailed'),
+      });
+    } finally {
+      setPostingDiscord(false);
+    }
+  };
 
   const durationBadgeText =
     event.durationMode === 'flexible'
@@ -60,6 +120,18 @@ export function TopBar({
         </Link>
 
         <div className="flex flex-wrap items-center gap-2">
+          {event.discordEventUrl ? (
+            <a
+              href={event.discordEventUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex min-h-[40px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-brand-600/40 bg-brand-50/70 px-3 py-1.5 text-xs font-medium text-brand-800 hover:bg-brand-100/70 dark:border-teal-700 dark:bg-teal-950/40 dark:text-teal-300 dark:hover:bg-teal-950/60 transition-colors"
+            >
+              <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('discordEventLinkBtn')}</span>
+            </a>
+          ) : null}
+
           <Button
             variant="secondary"
             size="sm"
@@ -72,16 +144,28 @@ export function TopBar({
           </Button>
 
           {isHost ? (
-            <Button
-              variant="primary"
-              size="sm"
-              onClick={onOpenEdit}
-              className="min-h-[40px] sm:min-h-[36px]"
-            >
-              <Pencil className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span className="sm:hidden">{t('editShort')}</span>
-              <span className="hidden sm:inline">{t('editEvent')}</span>
-            </Button>
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                busy={postingDiscord}
+                onClick={handleAnnounceDiscord}
+                className="min-h-[40px] sm:min-h-[36px]"
+              >
+                {!postingDiscord && <Send className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                <span>{postingDiscord ? t('postingToDiscordBtn') : t('postUpdateInDiscordBtn')}</span>
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={onOpenEdit}
+                className="min-h-[40px] sm:min-h-[36px]"
+              >
+                <Pencil className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="sm:hidden">{t('editShort')}</span>
+                <span className="hidden sm:inline">{t('editEvent')}</span>
+              </Button>
+            </>
           ) : (
             <Badge tone="neutral" className="hidden sm:inline-flex">
               {t('hostOnlyEditing')}
@@ -89,6 +173,38 @@ export function TopBar({
           )}
         </div>
       </div>
+
+      {discordPrompt ? (
+        <Alert
+          kind={discordPrompt.kind}
+          action={
+            <div className="flex items-center gap-2">
+              {discordPrompt.showEditAction ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => {
+                    setDiscordPrompt(null);
+                    onOpenEdit();
+                  }}
+                >
+                  {t('discordOpenEditToLinkBtn')}
+                </Button>
+              ) : null}
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => setDiscordPrompt(null)}
+                aria-label={t('cancelBtn')}
+              >
+                ×
+              </Button>
+            </div>
+          }
+        >
+          {discordPrompt.msg}
+        </Alert>
+      ) : null}
 
       <div className="space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">

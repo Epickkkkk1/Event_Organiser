@@ -1,9 +1,11 @@
 'use client';
 
-import { RefreshCw } from 'lucide-react';
+import { Check, Copy, RefreshCw } from 'lucide-react';
+import { useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { Alert, Badge, Button, Card, cx } from '@/components/ui';
 import { formatDateSpan, formatMinutes } from '@/lib/dates';
+import { formatDiscordTimestamp } from '@/lib/discordFormat';
 import type { ConsensusMatch, ConsensusResult, EventDTO } from '@/lib/types';
 
 interface ConsensusStripProps {
@@ -30,6 +32,25 @@ export function ConsensusStrip({
   onToggleDurationMode,
 }: ConsensusStripProps) {
   const { lang, t } = useAppPreferences();
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  const handleCopyTimestamp = async (
+    key: string,
+    dateStr: string,
+    minOfDay: number | null
+  ) => {
+    const token = formatDiscordTimestamp(dateStr, minOfDay, 'F');
+    if (!token) return;
+    try {
+      await navigator.clipboard.writeText(token);
+    } catch {
+      // ignore clipboard restrictions
+    }
+    setCopiedId(key);
+    setTimeout(() => {
+      setCopiedId((prev) => (prev === key ? null : prev));
+    }, 2000);
+  };
 
   if (event.status === 'confirmed' && event.confirmed) {
     const c = event.confirmed;
@@ -50,11 +71,33 @@ export function ConsensusStrip({
           </span>
         }
         action={
-          isHost ? (
-            <Button variant="secondary" size="sm" onClick={onUnlockEvent}>
-              {t('unlockReopen')}
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() =>
+                handleCopyTimestamp(
+                  'confirmed',
+                  c.dateStart,
+                  event.mode === 'timeSlot' ? c.startMin : null
+                )
+              }
+            >
+              {copiedId === 'confirmed' ? (
+                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+              ) : (
+                <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              )}
+              <span>
+                {copiedId === 'confirmed' ? t('copiedTimestampLabel') : t('copyDiscordTimestampBtn')}
+              </span>
             </Button>
-          ) : undefined
+            {isHost ? (
+              <Button variant="secondary" size="sm" onClick={onUnlockEvent}>
+                {t('unlockReopen')}
+              </Button>
+            ) : null}
+          </div>
         }
       >
         <div className="space-y-0.5">
@@ -170,30 +213,53 @@ export function ConsensusStrip({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between gap-2 pt-2 border-t border-slate-200/80 dark:border-[#242e3d]">
-                  <span
-                    className={cx(
-                      'text-xs',
-                      isPreview
-                        ? 'text-brand-700 dark:text-teal-400 font-semibold'
-                        : 'text-slate-500 dark:text-slate-400'
-                    )}
-                  >
-                    {isPreview ? t('previewingOnGrid') : t('clickToPreview')}
-                  </span>
-                  {isHost && (
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      className="min-h-[32px] px-2.5 py-1"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onConfirmMatch(m);
-                      }}
+                <div className="space-y-2 pt-2 border-t border-slate-200/80 dark:border-[#242e3d]">
+                  <div className="flex items-center justify-between gap-2">
+                    <span
+                      className={cx(
+                        'text-xs',
+                        isPreview
+                          ? 'text-brand-700 dark:text-teal-400 font-semibold'
+                          : 'text-slate-500 dark:text-slate-400'
+                      )}
                     >
-                      {t('confirmBtn')}
-                    </Button>
-                  )}
+                      {isPreview ? t('previewingOnGrid') : t('clickToPreview')}
+                    </span>
+                    {isHost && (
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        className="min-h-[32px] px-2.5 py-1"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onConfirmMatch(m);
+                        }}
+                      >
+                        {t('confirmBtn')}
+                      </Button>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleCopyTimestamp(
+                        m.id,
+                        m.dateStart,
+                        event.mode === 'timeSlot' ? m.startMin : null
+                      );
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 bg-white/80 px-2 py-1 text-[11px] font-medium text-slate-700 hover:bg-slate-100 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-300 dark:hover:bg-[#1d2634] transition-colors cursor-pointer"
+                  >
+                    {copiedId === m.id ? (
+                      <Check className="w-3 h-3 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <Copy className="w-3 h-3 shrink-0" aria-hidden="true" />
+                    )}
+                    <span>
+                      {copiedId === m.id ? t('copiedTimestampLabel') : t('copyDiscordTimestampShort')}
+                    </span>
+                  </button>
                 </div>
               </div>
             );

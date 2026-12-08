@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import { getSessionFromRequest, SESSION_COOKIE_NAME, type SessionPayload } from './auth';
+import { DiscordApiError } from './discordApi';
 import { ServiceError } from './eventService';
 
 export const SESSION_COOKIE_TTL_SECONDS = 7 * 24 * 60 * 60;
@@ -72,9 +73,30 @@ export function clearSessionCookie(res: NextResponse): void {
   });
 }
 
+export function resolveAppBaseUrl(req: Request): string {
+  const configured = process.env.NEXT_PUBLIC_APP_URL?.trim();
+  if (configured) return configured.replace(/\/+$/, '');
+  return new URL(req.url).origin;
+}
+
+export async function readOptionalJsonBody(req: Request): Promise<Record<string, unknown>> {
+  const raw = await req.text();
+  if (!raw.trim()) return {};
+  try {
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : {};
+  } catch {
+    throw new ServiceError(400, 'INVALID_JSON', 'Invalid JSON request body');
+  }
+}
+
 export function handleRouteError(err: unknown) {
   if (err instanceof ServiceError) {
     return NextResponse.json({ error: err.code, message: err.message }, { status: err.status });
+  }
+  if (err instanceof DiscordApiError) {
+    const status = err.status >= 400 && err.status < 600 ? err.status : 502;
+    return NextResponse.json({ error: String(err.code), message: err.message }, { status });
   }
   console.error('API Error:', err);
   return NextResponse.json({ error: 'INTERNAL_ERROR' }, { status: 500 });

@@ -40,6 +40,10 @@ CREATE TABLE IF NOT EXISTS events (
   discord_guild_id TEXT,
   discord_guild_name TEXT,
   restrict_to_guild INTEGER NOT NULL DEFAULT 0,
+  discord_channel_id TEXT,
+  discord_announcement_message_id TEXT,
+  discord_scheduled_event_id TEXT,
+  discord_event_url TEXT,
   title TEXT NOT NULL,
   mode TEXT NOT NULL CHECK(mode IN ('dateOnly', 'timeSlot')),
   status TEXT NOT NULL DEFAULT 'polling' CHECK(status IN ('polling', 'confirmed')),
@@ -136,6 +140,10 @@ export function getDb(): DatabaseSync {
     { name: 'discord_guild_id', definition: 'TEXT' },
     { name: 'discord_guild_name', definition: 'TEXT' },
     { name: 'restrict_to_guild', definition: 'INTEGER NOT NULL DEFAULT 0' },
+    { name: 'discord_channel_id', definition: 'TEXT' },
+    { name: 'discord_announcement_message_id', definition: 'TEXT' },
+    { name: 'discord_scheduled_event_id', definition: 'TEXT' },
+    { name: 'discord_event_url', definition: 'TEXT' },
   ]);
   ensureColumns(db, 'participants', [
     { name: 'discord_user_id', definition: 'TEXT' },

@@ -34,6 +34,10 @@ function normalizeEventRow(row: Record<string, unknown>): EventRow {
     discord_guild_id: (row.discord_guild_id as string | null) ?? null,
     discord_guild_name: (row.discord_guild_name as string | null) ?? null,
     restrict_to_guild: Number(row.restrict_to_guild ?? 0),
+    discord_channel_id: (row.discord_channel_id as string | null) ?? null,
+    discord_announcement_message_id: (row.discord_announcement_message_id as string | null) ?? null,
+    discord_scheduled_event_id: (row.discord_scheduled_event_id as string | null) ?? null,
+    discord_event_url: (row.discord_event_url as string | null) ?? null,
     day_start_min: Number(row.day_start_min),
     day_end_min: Number(row.day_end_min),
     duration_value: Number(row.duration_value),
@@ -186,9 +190,30 @@ const supabaseRepo: EventRepository = {
     if (fields.discord_guild_id !== undefined) payload.discord_guild_id = fields.discord_guild_id;
     if (fields.discord_guild_name !== undefined) payload.discord_guild_name = fields.discord_guild_name;
     if (fields.restrict_to_guild !== undefined) payload.restrict_to_guild = fields.restrict_to_guild;
+    if (fields.discord_channel_id !== undefined) payload.discord_channel_id = fields.discord_channel_id;
 
     const { error } = await sb.from('events').update(payload).eq('id', eventId);
     if (error) throw new Error(`Supabase updateEventRow failed: ${error.message}`);
+  },
+
+  async updateEventDiscordMeta(eventId, patch, updatedAt) {
+    const sb = getAdminClient();
+    const payload: Record<string, unknown> = {
+      updated_at: updatedAt ?? Date.now(),
+    };
+    if (patch.discord_guild_id !== undefined) payload.discord_guild_id = patch.discord_guild_id;
+    if (patch.discord_guild_name !== undefined) payload.discord_guild_name = patch.discord_guild_name;
+    if (patch.discord_channel_id !== undefined) payload.discord_channel_id = patch.discord_channel_id;
+    if (patch.discord_announcement_message_id !== undefined) {
+      payload.discord_announcement_message_id = patch.discord_announcement_message_id;
+    }
+    if (patch.discord_scheduled_event_id !== undefined) {
+      payload.discord_scheduled_event_id = patch.discord_scheduled_event_id;
+    }
+    if (patch.discord_event_url !== undefined) payload.discord_event_url = patch.discord_event_url;
+
+    const { error } = await sb.from('events').update(payload).eq('id', eventId);
+    if (error) throw new Error(`Supabase updateEventDiscordMeta failed: ${error.message}`);
   },
 
   async updateEventConfirmed(eventId, status, confirmedJson, updatedAt) {

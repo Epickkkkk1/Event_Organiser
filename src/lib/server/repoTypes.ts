@@ -30,6 +30,10 @@ export interface EventRow {
   discord_guild_id: string | null;
   discord_guild_name: string | null;
   restrict_to_guild: number;
+  discord_channel_id: string | null;
+  discord_announcement_message_id: string | null;
+  discord_scheduled_event_id: string | null;
+  discord_event_url: string | null;
   title: string;
   mode: EventMode;
   status: EventStatus;
@@ -101,8 +105,21 @@ export interface EventRepository {
       discord_guild_id?: string | null;
       discord_guild_name?: string | null;
       restrict_to_guild?: number;
+      discord_channel_id?: string | null;
       updated_at: number;
     }
+  ): Promise<void>;
+  updateEventDiscordMeta(
+    eventId: string,
+    patch: {
+      discord_guild_id?: string | null;
+      discord_guild_name?: string | null;
+      discord_channel_id?: string | null;
+      discord_announcement_message_id?: string | null;
+      discord_scheduled_event_id?: string | null;
+      discord_event_url?: string | null;
+    },
+    updatedAt?: number
   ): Promise<void>;
   updateEventConfirmed(
     eventId: string,
