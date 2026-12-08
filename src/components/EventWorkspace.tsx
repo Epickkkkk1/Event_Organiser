@@ -11,6 +11,7 @@ import { Alert, Button, Card, Skeleton, cx } from '@/components/ui';
 import { CalendarPanel } from './event/CalendarPanel';
 import { ConfirmSliceModal } from './event/ConfirmSliceModal';
 import { ConsensusStrip } from './event/ConsensusStrip';
+import { DiscordEventModal } from './event/DiscordEventModal';
 import { EditEventModal } from './event/EditEventModal';
 import { JoinModal } from './event/JoinModal';
 import { MyScheduleTab } from './event/MyScheduleTab';
@@ -83,6 +84,8 @@ export function EventWorkspace({
 
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
+  const [showDiscordEventModal, setShowDiscordEventModal] = useState(false);
+  const [syncingDiscord, setSyncingDiscord] = useState(false);
   const [confirmSliceCandidate, setConfirmSliceCandidate] = useState<ConsensusMatch | null>(null);
 
   const [isDragging, setIsDragging] = useState(false);
@@ -606,6 +609,54 @@ export function EventWorkspace({
     }
   };
 
+  const handleSyncDiscord = async () => {
+    if (!data || syncingDiscord) return;
+    setSyncingDiscord(true);
+    try {
+      const res = await fetch(`/api/events/${eventId}/discord/sync`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const json = (await res.json().catch(() => null)) as {
+        code?: string;
+        added?: number;
+        removed?: number;
+        upgraded?: number;
+        interestedCount?: number;
+        state?: EventResponseDTO;
+      } | null;
+
+      if (!res.ok) {
+        if (json?.code === 'DISCORD_EVENT_NOT_FOUND') {
+          showToast(t('toastDiscordEventNotFound'), 'warning');
+        } else {
+          showToast(t('toastDiscordSyncFailed'), 'warning');
+        }
+        return;
+      }
+
+      if (json?.state) {
+        setData(json.state);
+      } else {
+        await fetchEvent();
+      }
+
+      const added = json?.added ?? 0;
+      const removed = json?.removed ?? 0;
+      const upgraded = json?.upgraded ?? 0;
+      const total = json?.interestedCount ?? 0;
+      if (added > 0 || removed > 0 || upgraded > 0) {
+        showToast(t('toastDiscordSynced', { added, removed, total }), 'success');
+      } else {
+        showToast(t('toastDiscordSyncNoChange', { total }), 'info');
+      }
+    } catch {
+      showToast(t('toastDiscordSyncFailed'), 'warning');
+    } finally {
+      setSyncingDiscord(false);
+    }
+  };
+
   const handleJoin = async (color: string, applySavedRoutines: boolean) => {
     try {
       const res = await fetch(`/api/events/${eventId}/participants`, {
@@ -917,11 +968,14 @@ export function EventWorkspace({
         consensus={consensus}
         isHost={data.viewer.isHost}
         previewMatchId={previewMatchId}
+        syncingDiscord={syncingDiscord}
         onTogglePreview={(id) => setPreviewMatchId((prev) => (prev === id ? null : id))}
         onClearPreview={() => setPreviewMatchId(null)}
         onConfirmMatch={handleConfirmMatch}
         onUnlockEvent={handleUnlockEvent}
         onToggleDurationMode={handleToggleDurationMode}
+        onSyncDiscord={handleSyncDiscord}
+        onOpenDiscordEventModal={() => setShowDiscordEventModal(true)}
       />
 
       <CalendarPanel
@@ -1077,8 +1131,11 @@ export function EventWorkspace({
         hostAvatarUrl={hostParticipant?.avatarUrl}
         hostColor={hostParticipant?.color}
         isHost={data.viewer.isHost}
+        syncingDiscord={syncingDiscord}
         onShareLink={handleShareLink}
         onOpenEdit={() => setShowEditModal(true)}
+        onSyncDiscord={handleSyncDiscord}
+        onOpenDiscordEventModal={() => setShowDiscordEventModal(true)}
       />
 
       {/* Mobile 3-tab navigation (< lg), sits cleanly above AppShell's fixed bottom tab bar */}
@@ -1207,12 +1264,28 @@ export function EventWorkspace({
         />
       )}
 
+      {showDiscordEventModal && data.viewer.isHost && (
+        <DiscordEventModal
+          event={data.event}
+          onClose={() => setShowDiscordEventModal(false)}
+          onUpdated={async (nextState) => {
+            if (nextState) {
+              setData(nextState);
+            } else {
+              await fetchEvent();
+            }
+          }}
+          onToast={showToast}
+        />
+      )}
+
       {confirmSliceCandidate && data.viewer.isHost && (
         <ConfirmSliceModal
           event={data.event}
           candidate={confirmSliceCandidate}
           onClose={() => setConfirmSliceCandidate(null)}
           onPickKeys={executeConfirmKeys}
+          onPublished={fetchEvent}
         />
       )}
 

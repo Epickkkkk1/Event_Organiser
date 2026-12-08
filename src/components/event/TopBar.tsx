@@ -4,12 +4,14 @@ import {
   AlertTriangle,
   ArrowLeft,
   Calendar,
+  CalendarPlus,
   Clock,
   ExternalLink,
   Link2,
   Lock,
   MapPin,
   Pencil,
+  RefreshCw,
   Send,
   Server,
 } from 'lucide-react';
@@ -17,7 +19,7 @@ import Link from 'next/link';
 import { useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { UserAvatar } from '@/components/UserAvatar';
-import { Alert, Badge, Button, Card } from '@/components/ui';
+import { Alert, Badge, Button, Card, cx } from '@/components/ui';
 import { formatDateSpan, formatDeadline, formatMinutes } from '@/lib/dates';
 import type { EventWithDiscord } from '@/lib/discordFormat';
 
@@ -26,8 +28,11 @@ interface TopBarProps {
   hostAvatarUrl?: string | null;
   hostColor?: string | null;
   isHost: boolean;
+  syncingDiscord?: boolean;
   onShareLink: () => void;
   onOpenEdit: () => void;
+  onSyncDiscord?: () => void;
+  onOpenDiscordEventModal?: () => void;
 }
 
 export function TopBar({
@@ -35,8 +40,11 @@ export function TopBar({
   hostAvatarUrl,
   hostColor,
   isHost,
+  syncingDiscord = false,
   onShareLink,
   onOpenEdit,
+  onSyncDiscord,
+  onOpenDiscordEventModal,
 }: TopBarProps) {
   const { lang, t } = useAppPreferences();
   const [postingDiscord, setPostingDiscord] = useState(false);
@@ -121,15 +129,42 @@ export function TopBar({
 
         <div className="flex flex-wrap items-center gap-2">
           {event.discordEventUrl ? (
-            <a
-              href={event.discordEventUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex min-h-[40px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-brand-600/40 bg-brand-50/70 px-3 py-1.5 text-xs font-medium text-brand-800 hover:bg-brand-100/70 dark:border-teal-700 dark:bg-teal-950/40 dark:text-teal-300 dark:hover:bg-teal-950/60 transition-colors"
+            <>
+              <a
+                href={event.discordEventUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex min-h-[40px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-brand-600/40 bg-brand-50/70 px-3 py-1.5 text-xs font-medium text-brand-800 hover:bg-brand-100/70 dark:border-teal-700 dark:bg-teal-950/40 dark:text-teal-300 dark:hover:bg-teal-950/60 transition-colors"
+              >
+                <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('discordEventLinkBtn')}</span>
+              </a>
+              {onSyncDiscord ? (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  disabled={syncingDiscord}
+                  onClick={onSyncDiscord}
+                  className="min-h-[40px] sm:min-h-[36px]"
+                >
+                  <RefreshCw
+                    className={cx('w-3.5 h-3.5 shrink-0', syncingDiscord && 'animate-spin')}
+                    aria-hidden="true"
+                  />
+                  <span>{syncingDiscord ? t('syncingDiscordBtn') : t('syncDiscordBtn')}</span>
+                </Button>
+              ) : null}
+            </>
+          ) : isHost && onOpenDiscordEventModal ? (
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={onOpenDiscordEventModal}
+              className="min-h-[40px] sm:min-h-[36px]"
             >
-              <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              <span>{t('discordEventLinkBtn')}</span>
-            </a>
+              <CalendarPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('linkDiscordEventBtn')}</span>
+            </Button>
           ) : null}
 
           <Button

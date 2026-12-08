@@ -3,12 +3,17 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { POST as devLoginPost } from '@/app/api/auth/dev-login/route';
+import { GET as calendarGet } from '@/app/api/calendar/route';
 import { GET as discordGuildsGet } from '@/app/api/discord/guilds/route';
+import { GET as guildScheduledEventsGet } from '@/app/api/discord/guilds/[guildId]/scheduled-events/route';
 import { POST as confirmPost } from '@/app/api/events/[id]/confirm/route';
 import { POST as announcePost } from '@/app/api/events/[id]/discord/announce/route';
+import { POST as linkPost } from '@/app/api/events/[id]/discord/link/route';
 import { POST as publishPost } from '@/app/api/events/[id]/discord/publish/route';
+import { POST as syncPost } from '@/app/api/events/[id]/discord/sync/route';
 import { POST as participantsPost } from '@/app/api/events/[id]/participants/route';
 import { PATCH as participantPatch } from '@/app/api/events/[id]/participants/[pid]/route';
+import { GET as eventGet } from '@/app/api/events/[id]/route';
 import { POST as eventsPost } from '@/app/api/events/route';
 import { generateMetadata } from '@/app/e/[id]/page';
 import { SESSION_COOKIE_NAME } from '@/lib/server/auth';
@@ -17,12 +22,17 @@ import {
   DiscordApiError,
   SYNCSLOT_EMBED_COLOR,
   createOrUpdateScheduledEvent,
+  getGuildScheduledEvent,
   isDiscordBotConfigured,
   listBotGuilds,
   listGuildChannels,
+  listGuildScheduledEvents,
+  listScheduledEventUsers,
+  parseDiscordEventUrl,
   postConfirmedAnnouncement,
   postOrUpdatePollAnnouncement,
 } from '@/lib/server/discordApi';
+import { resetDiscordSyncCacheForTests } from '@/lib/server/eventService';
 import type { ConfirmedWindow, EventDTO } from '@/lib/types';
 
 function makeEvent(overrides: Partial<EventDTO> = {}): EventDTO {
@@ -85,6 +95,7 @@ describe('Discord REST API v10 Client', () => {
   const origEnv = { ...process.env };
 
   afterEach(() => {
+    resetDiscordSyncCacheForTests();
     vi.restoreAllMocks();
     process.env = { ...origEnv };
   });
@@ -338,6 +349,130 @@ describe('Discord REST API v10 Client', () => {
       expect((err as DiscordApiError).message).toContain('Missing Permissions');
     }
   });
+  it('parses Discord event URLs, lists active/scheduled guild events, and paginates non-bot interested users', async () => {
+    expect(
+      parseDiscordEventUrl('https://discord.com/events/123456789012345678/987654321098765432')
+    ).toEqual({
+      guildId: '123456789012345678',
+      scheduledEventId: '987654321098765432',
+    });
+    expect(
+      parseDiscordEventUrl('https://ptb.discord.com/events/123456789012345678/987654321098765432/?ref=share')
+    ).toEqual({
+      guildId: '123456789012345678',
+      scheduledEventId: '987654321098765432',
+    });
+    expect(parseDiscordEventUrl('https://example.com/events/123456/789012')).toBeNull();
+    expect(parseDiscordEventUrl('https://discord.com/channels/123456/789012')).toBeNull();
+
+    process.env.DISCORD_BOT_TOKEN = 'bot-secret-token';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/guilds/g-1/scheduled-events?with_user_count=true')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'se-done',
+              guild_id: 'g-1',
+              name: 'Old Event',
+              scheduled_start_time: '2026-08-01T10:00:00.000Z',
+              status: 3, // COMPLETED
+              entity_type: 2,
+              user_count: 5,
+            },
+            {
+              id: 'se-later',
+              guild_id: 'g-1',
+              name: 'Later Raid',
+              scheduled_start_time: '2026-08-05T18:00:00.000Z',
+              status: 1,
+              entity_type: 3,
+              user_count: 4,
+            },
+            {
+              id: 'se-soon',
+              guild_id: 'g-1',
+              name: 'Active Hangout',
+              scheduled_start_time: '2026-08-02T12:00:00.000Z',
+              status: 2,
+              entity_type: 2,
+              user_count: 2,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+
+      if (url.endsWith('/guilds/g-1/scheduled-events/se-soon?with_user_count=true')) {
+        return new Response(
+          JSON.stringify({
+            id: 'se-soon',
+            guild_id: 'g-1',
+            name: 'Active Hangout',
+            scheduled_start_time: '2026-08-02T12:00:00.000Z',
+            status: 2,
+            entity_type: 2,
+            user_count: 2,
+          }),
+          { status: 200 }
+        );
+      }
+
+      if (url.includes('/guilds/g-1/scheduled-events/se-soon/users?')) {
+        if (!url.includes('after=')) {
+          const page1 = Array.from({ length: 100 }, (_, i) => ({
+            user: {
+              id: `${1000 + i}`,
+              username: `u${i}`,
+              global_name: `User ${i}`,
+              avatar: null,
+              discriminator: '0',
+              bot: i === 0, // filter bot out
+            },
+            member: { nick: i === 1 ? 'NickOne' : null },
+          }));
+          return new Response(JSON.stringify(page1), { status: 200 });
+        }
+        return new Response(
+          JSON.stringify([
+            {
+              user: {
+                id: '2001',
+                username: 'bob',
+                global_name: 'Bob',
+                avatar: 'abc123',
+                bot: false,
+              },
+              member: { nick: 'Bobby' },
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+
+      return new Response('Not found', { status: 404 });
+    });
+
+    const events = await listGuildScheduledEvents('g-1');
+    expect(events.map((e) => e.id)).toEqual(['se-soon', 'se-later']);
+    expect(events[0].url).toBe('https://discord.com/events/g-1/se-soon');
+
+    const single = await getGuildScheduledEvent('g-1', 'se-soon');
+    expect(single.name).toBe('Active Hangout');
+
+    const interested = await listScheduledEventUsers('g-1', 'se-soon');
+    // 99 non-bots from page 1 + 1 from page 2 = 100
+    expect(interested).toHaveLength(100);
+    expect(interested[0]).toMatchObject({
+      id: '1001',
+      nick: 'NickOne',
+    });
+    expect(interested[99]).toMatchObject({
+      id: '2001',
+      nick: 'Bobby',
+      avatarUrl: 'https://cdn.discordapp.com/avatars/2001/abc123.png',
+    });
+  });
 });
 
 describe('Discord API Routes & Open Graph Metadata', () => {
@@ -358,6 +493,7 @@ describe('Discord API Routes & Open Graph Metadata', () => {
   });
 
   afterEach(() => {
+    resetDiscordSyncCacheForTests();
     vi.restoreAllMocks();
     process.env = {
       ...origEnv,
@@ -575,4 +711,325 @@ describe('Discord API Routes & Open Graph Metadata', () => {
     expect(publishJson.event.discordScheduledEventId).toBe('se-202');
     expect(publishJson.event.discordEventUrl).toBe('https://discord.com/events/dev-guild-1/se-202');
   });
+
+  it('links existing Discord events, syncs Interested users into SyncSlot & busy-blocking, and releases when un-interested', async () => {
+    const hostLogin = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'host' })
+    );
+    const hostCookie = extractCookiePair(hostLogin, SESSION_COOKIE_NAME)!;
+
+    const m1Login = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'member1' })
+    );
+    const m1Cookie = extractCookiePair(m1Login, SESSION_COOKIE_NAME)!;
+
+    process.env.DISCORD_BOT_TOKEN = 'bot-tok';
+
+    let discordInterested: Array<{
+      user: {
+        id: string;
+        username: string;
+        global_name: string | null;
+        avatar: string | null;
+        discriminator?: string;
+        bot?: boolean;
+      };
+      member?: { nick: string | null };
+    }> = [
+      {
+        user: {
+          id: '999000111222333444',
+          username: 'bob_discord',
+          global_name: 'Bob',
+          avatar: null,
+          discriminator: '0',
+        },
+        member: { nick: 'Bobby' },
+      },
+    ];
+
+    let usersFetchCount = 0;
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === `${DISCORD_API_BASE}/guilds/dev-guild-1/scheduled-events?with_user_count=true`) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: 'se-existing-555',
+              guild_id: 'dev-guild-1',
+              name: 'Existing Discord Event',
+              scheduled_start_time: '2026-11-15T14:00:00.000Z',
+              scheduled_end_time: '2026-11-15T16:00:00.000Z',
+              status: 1,
+              entity_type: 2,
+              user_count: discordInterested.length,
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      if (url === `${DISCORD_API_BASE}/guilds/dev-guild-1/scheduled-events/se-existing-555?with_user_count=true`) {
+        return new Response(
+          JSON.stringify({
+            id: 'se-existing-555',
+            guild_id: 'dev-guild-1',
+            name: 'Existing Discord Event',
+            scheduled_start_time: '2026-11-15T14:00:00.000Z',
+            status: 1,
+            entity_type: 2,
+            user_count: discordInterested.length,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/guilds/dev-guild-1/scheduled-events/se-existing-555/users?')) {
+        usersFetchCount += 1;
+        return new Response(JSON.stringify(discordInterested), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    // 1. Host lists scheduled events for dev-guild-1
+    const listEventsRes = await guildScheduledEventsGet(
+      new Request('http://localhost:3000/api/discord/guilds/dev-guild-1/scheduled-events', {
+        headers: { cookie: hostCookie },
+      }),
+      { params: Promise.resolve({ guildId: 'dev-guild-1' }) }
+    );
+    expect(listEventsRes.status).toBe(200);
+    const listEventsJson = await listEventsRes.json();
+    expect(listEventsJson.events).toHaveLength(1);
+    expect(listEventsJson.events[0].id).toBe('se-existing-555');
+
+    // 2. Host creates Event A (Nov 15 13:00-18:00), confirms 14:00-16:00, and creates Event B (same day)
+    const createARes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Board Games Night',
+          mode: 'timeSlot',
+          searchStart: '2026-11-15',
+          searchEnd: '2026-11-15',
+          dayStartMin: 780,
+          dayEndMin: 1080,
+          durationMode: 'fixed',
+          durationValue: 4,
+          discordGuildId: 'dev-guild-1',
+        },
+        hostCookie
+      )
+    );
+    const eventAId = (await createARes.json()).eventId as string;
+
+    const joinM1Res = await participantsPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventAId}/participants`, 'POST', {}, m1Cookie),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    const m1InAId = (await joinM1Res.json()).participantId as string;
+    await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventAId}/participants/${m1InAId}`,
+        'PATCH',
+        { status: 'responded', manualBusy: [] },
+        m1Cookie
+      ),
+      { params: Promise.resolve({ id: eventAId, pid: m1InAId }) }
+    );
+
+    await confirmPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventAId}/confirm`,
+        'POST',
+        { keys: ['2026-11-15|840', '2026-11-15|870', '2026-11-15|900', '2026-11-15|930'] },
+        hostCookie
+      ),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+
+    const createBRes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Side Quest',
+          mode: 'timeSlot',
+          searchStart: '2026-11-15',
+          searchEnd: '2026-11-15',
+          dayStartMin: 780,
+          dayEndMin: 1080,
+          durationMode: 'fixed',
+          durationValue: 2,
+          discordGuildId: 'dev-guild-1',
+        },
+        hostCookie
+      )
+    );
+    const eventBId = (await createBRes.json()).eventId as string;
+
+    // 3. Link Event A to existing Discord event se-existing-555 -> automatically syncs Bob in as responded!
+    const linkRes = await linkPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventAId}/discord/link`,
+        'POST',
+        { guildId: 'dev-guild-1', scheduledEventId: 'se-existing-555' },
+        hostCookie
+      ),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    expect(linkRes.status).toBe(200);
+    const linkJson = await linkRes.json();
+    expect(linkJson.scheduledEventId).toBe('se-existing-555');
+    expect(linkJson.sync).toMatchObject({
+      skipped: false,
+      added: 1,
+      removed: 0,
+      interestedCount: 1,
+    });
+
+    const bobInA = linkJson.state.participants.find(
+      (p: { discordUserId: string }) => p.discordUserId === '999000111222333444'
+    );
+    expect(bobInA).toMatchObject({
+      name: 'Bobby',
+      status: 'responded',
+    });
+    expect(linkJson.event.confirmed.respondedCount).toBe(2);
+    expect(linkJson.event.confirmed.freeCount).toBe(2);
+    expect(
+      linkJson.state.participants.some(
+        (p: { discordUserId: string }) => p.discordUserId === 'dev-member-1'
+      )
+    ).toBe(true);
+
+    // 4. Bob appears in /api/calendar with confirmedEvent busy block for Board Games Night!
+    const calWithBob = await (
+      await calendarGet(
+        new Request('http://localhost:3000/api/calendar?month=2026-11', {
+          headers: { cookie: hostCookie },
+        })
+      )
+    ).json();
+    const bobCal = calWithBob.members.find(
+      (m: { id: string }) => m.id === '999000111222333444'
+    );
+    expect(bobCal).toBeDefined();
+    expect(
+      bobCal.busyBlocks.some(
+        (b: { source?: string; eventId?: string; startMin: number | null; endMin: number | null }) =>
+          b.source === 'confirmedEvent' &&
+          b.eventId === eventAId &&
+          b.startMin === 840 &&
+          b.endMin === 960
+      )
+    ).toBe(true);
+
+    // 5. Auto-sync respects 60s TTL throttle on GET /api/events/[id]
+    const callsBeforeTtlGet = usersFetchCount;
+    const ttlGetRes = await eventGet(
+      new Request(`http://localhost:3000/api/events/${eventAId}`, {
+        headers: { cookie: hostCookie },
+      }),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    expect(ttlGetRes.status).toBe(200);
+    expect(usersFetchCount).toBe(callsBeforeTtlGet);
+
+    resetDiscordSyncCacheForTests();
+    await eventGet(
+      new Request(`http://localhost:3000/api/events/${eventAId}`, {
+        headers: { cookie: hostCookie },
+      }),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    expect(usersFetchCount).toBe(callsBeforeTtlGet + 1);
+
+    // 6. Bob un-clicks Interested in Discord -> manual sync removes Bob (and keeps Alice) and frees Bob's busy block!
+    discordInterested = [];
+    const syncRemoveRes = await syncPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventAId}/discord/sync`, 'POST', undefined, hostCookie),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    expect(syncRemoveRes.status).toBe(200);
+    const syncRemoveJson = await syncRemoveRes.json();
+    expect(syncRemoveJson).toMatchObject({
+      skipped: false,
+      added: 0,
+      removed: 1,
+      interestedCount: 0,
+    });
+    expect(
+      syncRemoveJson.state.participants.some(
+        (p: { discordUserId: string }) => p.discordUserId === '999000111222333444'
+      )
+    ).toBe(false);
+    expect(
+      syncRemoveJson.state.participants.some(
+        (p: { discordUserId: string }) => p.discordUserId === 'dev-member-1'
+      )
+    ).toBe(true);
+
+    const calAfterUninterested = await (
+      await calendarGet(
+        new Request('http://localhost:3000/api/calendar?month=2026-11', {
+          headers: { cookie: hostCookie },
+        })
+      )
+    ).json();
+    const bobCalAfter = calAfterUninterested.members.find(
+      (m: { id: string }) => m.id === '999000111222333444'
+    );
+    expect(
+      bobCalAfter?.busyBlocks.some(
+        (b: { eventId?: string }) => b.eventId === eventAId
+      ) ?? false
+    ).toBe(false);
+
+    const bobCookie = await createSessionAndCookieForTestUser(
+      '999000111222333444',
+      'dev-guild-1'
+    );
+    const joinBRes = await participantsPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventBId}/participants`, 'POST', {}, bobCookie),
+      { params: Promise.resolve({ id: eventBId }) }
+    );
+    expect(joinBRes.status).toBe(201);
+    const eventBView = await (
+      await eventGet(
+        new Request(`http://localhost:3000/api/events/${eventBId}`, {
+          headers: { cookie: hostCookie },
+        }),
+        { params: Promise.resolve({ id: eventBId }) }
+      )
+    ).json();
+    const bobInB = eventBView.participants.find(
+      (p: { discordUserId: string }) => p.discordUserId === '999000111222333444'
+    );
+    expect(bobInB.accountBusyBlocks).toHaveLength(0);
+
+    // 7. Unlink clears discordScheduledEventId & discordEventUrl without touching Event A itself
+    const unlinkRes = await linkPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventAId}/discord/link`,
+        'POST',
+        { unlink: true },
+        hostCookie
+      ),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    expect(unlinkRes.status).toBe(200);
+    const unlinkJson = await unlinkRes.json();
+    expect(unlinkJson.unlinked).toBe(true);
+    expect(unlinkJson.event.discordScheduledEventId).toBeNull();
+    expect(unlinkJson.event.discordEventUrl).toBeNull();
+  });
 });
+
+async function createSessionAndCookieForTestUser(userId: string, guildId: string): Promise<string> {
+  const { createSessionCookieValue } = await import('@/lib/server/auth');
+  const val = createSessionCookieValue({
+    userId,
+    guilds: [{ id: guildId, name: 'SyncSlot Dev Server', icon: null, permissions: '0' }],
+  });
+  return `${SESSION_COOKIE_NAME}=${val}`;
+}
