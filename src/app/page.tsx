@@ -15,6 +15,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
+import { CommunityCalendar } from '@/components/CommunityCalendar';
 import { SignInGate } from '@/components/SignInGate';
 import {
   Alert,
@@ -171,6 +172,8 @@ export default function EventsDashboardPage() {
         <SignInGate />
       ) : (
         <>
+          <CommunityCalendar />
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div
               role="tablist"

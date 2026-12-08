@@ -6,7 +6,6 @@ import { usePathname } from 'next/navigation';
 import {
   CalendarDays,
   CalendarPlus,
-  Clock,
   Globe,
   Moon,
   Sun,
@@ -37,12 +36,6 @@ const NAV_ITEMS: NavItem[] = [
     labelKey: 'navNewEvent',
     icon: CalendarPlus,
     isActive: (p) => p === '/new' || p.startsWith('/new/'),
-  },
-  {
-    href: '/routines',
-    labelKey: 'navRoutines',
-    icon: Clock,
-    isActive: (p) => p === '/routines' || p.startsWith('/routines/'),
   },
   {
     href: '/account',
@@ -225,7 +218,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         aria-label="Mobile navigation"
         className="fixed inset-x-0 bottom-0 z-40 border-t border-slate-200 bg-white/95 backdrop-blur-sm dark:border-[#242e3d] dark:bg-[#11161f]/95 md:hidden pb-safe"
       >
-        <div className="mx-auto grid max-w-md grid-cols-4 gap-1 px-2 pt-1">
+        <div className="mx-auto grid max-w-md grid-cols-3 gap-1 px-2 pt-1">
           {NAV_ITEMS.map((item) => {
             const active = item.isActive(pathname);
             const Icon = item.icon;

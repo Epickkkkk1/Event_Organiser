@@ -28,6 +28,20 @@ CREATE TABLE IF NOT EXISTS public.user_routines (
 
 CREATE INDEX IF NOT EXISTS idx_user_routines_user ON public.user_routines(user_id);
 
+CREATE TABLE IF NOT EXISTS public.user_busy_blocks (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  date_start TEXT NOT NULL,
+  date_end TEXT NOT NULL,
+  start_min INTEGER,
+  end_min INTEGER,
+  label TEXT NOT NULL DEFAULT '',
+  is_public_label INTEGER NOT NULL DEFAULT 0,
+  created_at BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_busy_blocks_user ON public.user_busy_blocks(user_id);
+
 CREATE TABLE IF NOT EXISTS public.events (
   id TEXT PRIMARY KEY,
   host_token_hash TEXT NOT NULL,
@@ -115,6 +129,7 @@ CREATE TABLE IF NOT EXISTS public.event_signals (
 -- access is completely blocked (only the Next.js server uses SUPABASE_SECRET_KEY / legacy SUPABASE_SERVICE_ROLE_KEY).
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_routines ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_busy_blocks ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.recurring_rules ENABLE ROW LEVEL SECURITY;
@@ -158,6 +173,7 @@ GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
 GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
   public.users,
   public.user_routines,
+  public.user_busy_blocks,
   public.events,
   public.participants,
   public.recurring_rules,

@@ -17,7 +17,14 @@ import { POST as rejoinPost } from '@/app/api/events/[id]/rejoin/route';
 import { DELETE as eventDelete, GET as eventGet, PATCH as eventPatch } from '@/app/api/events/[id]/route';
 import { POST as unlockPost } from '@/app/api/events/[id]/unlock/route';
 import { GET as eventsGet, POST as eventsPost } from '@/app/api/events/route';
+import { GET as calendarGet } from '@/app/api/calendar/route';
+import {
+  DELETE as busyBlocksDelete,
+  GET as busyBlocksGet,
+  POST as busyBlocksPost,
+} from '@/app/api/me/busy-blocks/route';
 import { GET as routinesGet, PUT as routinesPut } from '@/app/api/me/routines/route';
+import { computeConsensus, getUnitBusyDetails } from '@/lib/consensus';
 import {
   OAUTH_STATE_COOKIE_NAME,
   SESSION_COOKIE_NAME,
@@ -617,5 +624,153 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
     } finally {
       globalThis.fetch = originalFetch;
     }
+  });
+
+  it('persists account busy blocks, propagates across events & consensus, and powers /api/calendar with privacy', async () => {
+    const hostLogin = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'host' })
+    );
+    const hostCookie = extractCookiePair(hostLogin, SESSION_COOKIE_NAME)!;
+
+    const m1Login = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'member1' })
+    );
+    const m1Cookie = extractCookiePair(m1Login, SESSION_COOKIE_NAME)!;
+
+    // Member1 adds a private specific busy date and a public specific busy date
+    const createPrivateBlock = await busyBlocksPost(
+      jsonRequest(
+        'http://localhost:3000/api/me/busy-blocks',
+        'POST',
+        {
+          dateStart: '2026-09-10',
+          dateEnd: '2026-09-10',
+          startMin: null,
+          endMin: null,
+          label: 'Private Doctor Visit',
+          isPublicLabel: false,
+        },
+        m1Cookie
+      )
+    );
+    expect(createPrivateBlock.status).toBe(201);
+    const privateBlockId = (await createPrivateBlock.json()).busyBlock.id as string;
+
+    const createPublicBlock = await busyBlocksPost(
+      jsonRequest(
+        'http://localhost:3000/api/me/busy-blocks',
+        'POST',
+        {
+          dateStart: '2026-09-12',
+          dateEnd: '2026-09-12',
+          startMin: 600,
+          endMin: 720,
+          label: 'Public Exam',
+          isPublicLabel: true,
+        },
+        m1Cookie
+      )
+    );
+    expect(createPublicBlock.status).toBe(201);
+
+    const listBlocksRes = await busyBlocksGet(
+      new Request('http://localhost:3000/api/me/busy-blocks', { headers: { cookie: m1Cookie } })
+    );
+    expect(listBlocksRes.status).toBe(200);
+    expect((await listBlocksRes.json()).busyBlocks).toHaveLength(2);
+
+    // Host creates a dateOnly event spanning Sep 10-11, Member1 joins & marks responded with NO per-event busy
+    const createEv = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'September Hangout',
+          mode: 'dateOnly',
+          searchStart: '2026-09-10',
+          searchEnd: '2026-09-11',
+          durationMode: 'fixed',
+          durationValue: 1,
+        },
+        hostCookie
+      )
+    );
+    expect(createEv.status).toBe(201);
+    const { eventId } = await createEv.json();
+
+    const joinRes = await participantsPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventId}/participants`, 'POST', {}, m1Cookie),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(joinRes.status).toBe(201);
+    const { participantId: m1Pid } = await joinRes.json();
+
+    await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventId}/participants/${m1Pid}`,
+        'PATCH',
+        { status: 'responded' },
+        m1Cookie
+      ),
+      { params: Promise.resolve({ id: eventId, pid: m1Pid }) }
+    );
+
+    // Host fetches event: Member1 has accountBusyBlocks for 2026-09-10 with private label stripped
+    const hostViewRes = await eventGet(
+      new Request(`http://localhost:3000/api/events/${eventId}`, { headers: { cookie: hostCookie } }),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(hostViewRes.status).toBe(200);
+    const hostView = await hostViewRes.json();
+    const m1InEvent = hostView.participants.find((p: { id: string }) => p.id === m1Pid);
+    expect(m1InEvent.accountBusyBlocks).toHaveLength(1);
+    expect(m1InEvent.accountBusyBlocks[0].dateStart).toBe('2026-09-10');
+    expect(m1InEvent.accountBusyBlocks[0].label).toBe('');
+
+    // Consensus ranks 2026-09-11 as the only free match and excludes 2026-09-10 where Member1 is busy
+    const consensus = computeConsensus(
+      hostView.event,
+      hostView.participants,
+      new Set(),
+      'en',
+      (k) => k
+    );
+    expect(consensus.matches).toHaveLength(1);
+    expect(consensus.matches[0].dateStart).toBe('2026-09-11');
+    expect(consensus.matches[0].freeCount).toBe(1);
+
+    const sep10Details = getUnitBusyDetails(
+      'dateOnly',
+      hostView.participants,
+      '2026-09-10',
+      null,
+      'Busy',
+      'Recurring'
+    );
+    expect(sep10Details.freeList).toHaveLength(0);
+    expect(sep10Details.busyList).toHaveLength(1);
+    expect(sep10Details.busyList[0].participant.id).toBe(m1Pid);
+
+    // Host fetches /api/calendar?month=2026-09: sees Member1 with private label stripped & public label preserved
+    const calRes = await calendarGet(
+      new Request('http://localhost:3000/api/calendar?month=2026-09', { headers: { cookie: hostCookie } })
+    );
+    expect(calRes.status).toBe(200);
+    const calJson = await calRes.json();
+    const m1Cal = calJson.members.find((m: { id: string }) => m.id === 'dev-member-1');
+    expect(m1Cal).toBeDefined();
+    expect(m1Cal.busyBlocks).toHaveLength(2);
+    expect(m1Cal.busyBlocks.find((b: { dateStart: string }) => b.dateStart === '2026-09-10').label).toBe('');
+    expect(m1Cal.busyBlocks.find((b: { dateStart: string }) => b.dateStart === '2026-09-12').label).toBe('Public Exam');
+
+    // Member1 deletes the private block
+    const delRes = await busyBlocksDelete(
+      new Request(`http://localhost:3000/api/me/busy-blocks?id=${encodeURIComponent(privateBlockId)}`, {
+        method: 'DELETE',
+        headers: { cookie: m1Cookie },
+      })
+    );
+    expect(delRes.status).toBe(200);
+    expect((await delRes.json()).busyBlocks).toHaveLength(1);
   });
 });

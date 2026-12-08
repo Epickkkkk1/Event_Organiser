@@ -67,6 +67,15 @@ export function CreateEventForm() {
   }, [user?.defaultColor, colorInitialized]);
 
   useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const rawDate = new URLSearchParams(window.location.search).get('date');
+    if (rawDate && /^\d{4}-\d{2}-\d{2}$/.test(rawDate)) {
+      setSearchStart(rawDate);
+      setSearchEnd(addDays(rawDate, 6));
+    }
+  }, []);
+
+  useEffect(() => {
     if (!user) {
       setBotConfigured(null);
       setBotGuilds([]);

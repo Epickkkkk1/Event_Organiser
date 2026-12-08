@@ -1,6 +1,15 @@
+import { parseUserGuildsJson } from './auth';
 import { emitEventUpdated } from './bus';
 import { getDb, toPlain, toPlainAll } from './db';
-import type { EventRepository, EventRow, ParticipantRow, RuleRow, UserRoutineRow, UserRow } from './repoTypes';
+import type {
+  EventRepository,
+  EventRow,
+  ParticipantRow,
+  RuleRow,
+  UserBusyBlockRow,
+  UserRoutineRow,
+  UserRow,
+} from './repoTypes';
 
 const sqliteRepo: EventRepository = {
   async insertEventAndHost(eventRow, hostParticipantRow) {
@@ -356,6 +365,17 @@ const sqliteRepo: EventRepository = {
     );
   },
 
+  async getUserRoutinesByUserIds(userIds) {
+    if (userIds.length === 0) return [];
+    const db = getDb();
+    const placeholders = userIds.map(() => '?').join(',');
+    return toPlainAll(
+      db
+        .prepare(`SELECT * FROM user_routines WHERE user_id IN (${placeholders}) ORDER BY created_at ASC`)
+        .all(...userIds) as unknown as UserRoutineRow[]
+    );
+  },
+
   async replaceUserRoutines(userId, routines) {
     const db = getDb();
     db.exec('BEGIN');
@@ -389,6 +409,70 @@ const sqliteRepo: EventRepository = {
       db
         .prepare('SELECT * FROM user_routines WHERE user_id = ? ORDER BY created_at ASC')
         .all(userId) as unknown as UserRoutineRow[]
+    );
+  },
+
+  async getUserBusyBlocks(userId) {
+    const db = getDb();
+    return toPlainAll(
+      db
+        .prepare('SELECT * FROM user_busy_blocks WHERE user_id = ? ORDER BY date_start ASC, created_at ASC')
+        .all(userId) as unknown as UserBusyBlockRow[]
+    );
+  },
+
+  async getUserBusyBlocksByUserIds(userIds) {
+    if (userIds.length === 0) return [];
+    const db = getDb();
+    const placeholders = userIds.map(() => '?').join(',');
+    return toPlainAll(
+      db
+        .prepare(
+          `SELECT * FROM user_busy_blocks WHERE user_id IN (${placeholders}) ORDER BY date_start ASC, created_at ASC`
+        )
+        .all(...userIds) as unknown as UserBusyBlockRow[]
+    );
+  },
+
+  async insertUserBusyBlock(row) {
+    const db = getDb();
+    db.prepare(
+      `INSERT INTO user_busy_blocks (
+        id, user_id, date_start, date_end, start_min, end_min, label, is_public_label, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+    ).run(
+      row.id,
+      row.user_id,
+      row.date_start,
+      row.date_end,
+      row.start_min,
+      row.end_min,
+      row.label,
+      row.is_public_label,
+      row.created_at
+    );
+    return toPlain(
+      db.prepare('SELECT * FROM user_busy_blocks WHERE id = ?').get(row.id) as unknown as UserBusyBlockRow | undefined
+    )!;
+  },
+
+  async deleteUserBusyBlock(userId, blockId) {
+    const db = getDb();
+    db.prepare('DELETE FROM user_busy_blocks WHERE id = ? AND user_id = ?').run(blockId, userId);
+  },
+
+  async listUsersSharingGuilds(userId, guildIds) {
+    const db = getDb();
+    const rows = toPlainAll(
+      db.prepare('SELECT * FROM users ORDER BY updated_at DESC').all() as unknown as UserRow[]
+    );
+    const uniqueGuilds = [...new Set(guildIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (uniqueGuilds.length === 0) return rows;
+    const guildSet = new Set(uniqueGuilds);
+    return rows.filter(
+      (row) =>
+        row.id === userId ||
+        parseUserGuildsJson(row.guilds_json).some((g) => guildSet.has(g.id))
     );
   },
 

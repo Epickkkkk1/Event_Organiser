@@ -17,6 +17,18 @@ export interface RecurringRule {
   exceptions: string[];
 }
 
+export interface UserBusyBlockDTO {
+  id: string;
+  userId: string;
+  dateStart: string;
+  dateEnd: string;
+  startMin: number | null;
+  endMin: number | null;
+  label: string;
+  isPublicLabel: boolean;
+  createdAt: number;
+}
+
 export interface ParticipantDTO {
   id: string;
   eventId: string;
@@ -27,6 +39,7 @@ export interface ParticipantDTO {
   hasPin: boolean;
   manualBusy: string[];
   recurringRules: RecurringRule[];
+  accountBusyBlocks?: UserBusyBlockDTO[];
   discordUserId: string | null;
   avatarUrl: string | null;
   createdAt: number;
@@ -158,4 +171,20 @@ export interface AuthMeDTO {
   guilds: DiscordGuildSummary[];
   discordConfigured: boolean;
   devAuthEnabled: boolean;
+}
+
+export interface CommunityCalendarMemberDTO {
+  id: string;
+  name: string;
+  username: string;
+  avatarUrl: string | null;
+  color: string;
+  routines: UserRoutineDTO[];
+  busyBlocks: UserBusyBlockDTO[];
+}
+
+export interface CommunityCalendarResponseDTO {
+  month: string;
+  viewerUserId: string;
+  members: CommunityCalendarMemberDTO[];
 }

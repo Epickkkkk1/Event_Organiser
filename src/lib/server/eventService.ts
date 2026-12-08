@@ -12,6 +12,7 @@ import type {
   ParticipantDTO,
   ParticipantStatus,
   RecurringRule,
+  UserBusyBlockDTO,
   UserDTO,
   UserRoutineDTO,
   ViewMode,
@@ -32,6 +33,7 @@ import type {
   EventRow,
   ParticipantRow,
   RuleRow,
+  UserBusyBlockRow,
   UserRoutineRow,
   UserRow,
 } from './repoTypes';
@@ -102,6 +104,20 @@ export function toUserRoutineDTO(row: UserRoutineRow): UserRoutineDTO {
     endMin: row.end_min,
     isPublicLabel: row.is_public_label === 1,
     enabled: row.enabled === 1,
+    createdAt: row.created_at,
+  };
+}
+
+export function toUserBusyBlockDTO(row: UserBusyBlockRow): UserBusyBlockDTO {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    dateStart: row.date_start,
+    dateEnd: row.date_end,
+    startMin: row.start_min,
+    endMin: row.end_min,
+    label: row.label,
+    isPublicLabel: row.is_public_label === 1,
     createdAt: row.created_at,
   };
 }
@@ -471,11 +487,25 @@ async function buildSanitizedEvent(
     rulesByParticipant.get(r.participant_id)!.push(r);
   }
 
+  const discordUserIds = [
+    ...new Set(participantRows.map((p) => p.discord_user_id).filter((uid): uid is string => Boolean(uid))),
+  ];
+  const busyBlocksByUser = new Map<string, UserBusyBlockRow[]>();
+  const busyBlockRows = await repo.getUserBusyBlocksByUserIds(discordUserIds);
+  for (const b of busyBlockRows) {
+    if (b.date_end < rawEvent.search_start || b.date_start > rawEvent.search_end) continue;
+    if (!busyBlocksByUser.has(b.user_id)) {
+      busyBlocksByUser.set(b.user_id, []);
+    }
+    busyBlocksByUser.get(b.user_id)!.push(b);
+  }
+
   const event = toEventDTO(rawEvent, hostParticipant ? hostParticipant.name : 'Host');
 
   const participants: ParticipantDTO[] = participantRows.map((p) => {
     const isOwner = viewerParticipantId !== null && p.id === viewerParticipantId;
     const rawRules = rulesByParticipant.get(p.id) || [];
+    const rawBusyBlocks = p.discord_user_id ? busyBlocksByUser.get(p.discord_user_id) || [] : [];
 
     const recurringRules: RecurringRule[] = rawRules
       .filter((r) => isOwner || r.enabled === 1)
@@ -490,6 +520,11 @@ async function buildSanitizedEvent(
         exceptions: safeParseJson<string[]>(r.exceptions_json, []),
       }));
 
+    const accountBusyBlocks: UserBusyBlockDTO[] = rawBusyBlocks.map((b) => ({
+      ...toUserBusyBlockDTO(b),
+      label: isOwner || b.is_public_label === 1 ? b.label : '',
+    }));
+
     return {
       id: p.id,
       eventId: p.event_id,
@@ -500,6 +535,7 @@ async function buildSanitizedEvent(
       hasPin: !!p.pin_hash,
       manualBusy: safeParseJson<string[]>(p.manual_busy_json, []),
       recurringRules,
+      accountBusyBlocks,
       discordUserId: p.discord_user_id ?? null,
       avatarUrl: p.avatar_url ?? null,
       createdAt: p.created_at,

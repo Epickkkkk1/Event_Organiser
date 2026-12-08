@@ -23,6 +23,18 @@ export interface UserRoutineRow {
   created_at: number;
 }
 
+export interface UserBusyBlockRow {
+  id: string;
+  user_id: string;
+  date_start: string;
+  date_end: string;
+  start_min: number | null;
+  end_min: number | null;
+  label: string;
+  is_public_label: number;
+  created_at: number;
+}
+
 export interface EventRow {
   id: string;
   host_token_hash: string;
@@ -160,6 +172,12 @@ export interface EventRepository {
   getUserById(userId: string): Promise<UserRow | undefined>;
   updateUserDefaultColor(userId: string, defaultColor: string | null, updatedAt?: number): Promise<void>;
   getUserRoutines(userId: string): Promise<UserRoutineRow[]>;
+  getUserRoutinesByUserIds(userIds: string[]): Promise<UserRoutineRow[]>;
   replaceUserRoutines(userId: string, routines: UserRoutineRow[]): Promise<UserRoutineRow[]>;
+  getUserBusyBlocks(userId: string): Promise<UserBusyBlockRow[]>;
+  getUserBusyBlocksByUserIds(userIds: string[]): Promise<UserBusyBlockRow[]>;
+  insertUserBusyBlock(row: UserBusyBlockRow): Promise<UserBusyBlockRow>;
+  deleteUserBusyBlock(userId: string, blockId: string): Promise<void>;
+  listUsersSharingGuilds(userId: string, guildIds: string[]): Promise<UserRow[]>;
   listEventsForUser(userId: string, guildIds: string[]): Promise<EventRow[]>;
 }
