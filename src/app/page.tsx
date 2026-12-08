@@ -8,6 +8,7 @@ import {
   Plus,
   RefreshCw,
   Server,
+  Trash2,
   Users,
 } from 'lucide-react';
 import Link from 'next/link';
@@ -50,6 +51,9 @@ export default function EventsDashboardPage() {
   const [loadingEvents, setLoadingEvents] = useState(false);
   const [fetchError, setFetchError] = useState(false);
   const [filter, setFilter] = useState<EventFilter>('all');
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [deleteError, setDeleteError] = useState(false);
 
   const fetchEvents = useCallback(async () => {
     if (!user) {
@@ -103,6 +107,27 @@ export default function EventsDashboardPage() {
     if (role === 'host') return t('roleHosting');
     if (role === 'joined') return t('roleJoined');
     return t('roleServer');
+  };
+
+  const handleDeleteEvent = async (eventId: string) => {
+    setDeletingId(eventId);
+    setDeleteError(false);
+    try {
+      const res = await fetch(`/api/events/${eventId}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        setDeleteError(true);
+        return;
+      }
+      setEvents((prev) => prev.filter((item) => item.id !== eventId));
+      setConfirmDeleteId(null);
+    } catch {
+      setDeleteError(true);
+    } finally {
+      setDeletingId(null);
+    }
   };
 
   const tabs: Array<{ id: EventFilter; label: string; count: number }> = [
@@ -197,6 +222,10 @@ export default function EventsDashboardPage() {
               <span>{lang === 'zh' ? '重新整理' : 'Refresh'}</span>
             </Button>
           </div>
+
+          {deleteError ? (
+            <Alert kind="error">{t('toastActionFailed')}</Alert>
+          ) : null}
 
           {fetchError ? (
             <Alert
@@ -314,33 +343,85 @@ export default function EventsDashboardPage() {
                       </div>
                     </div>
 
-                    <div className="flex items-center justify-between gap-3 border-t border-slate-100 pt-3 dark:border-[#242e3d]">
-                      <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 min-w-0">
-                        <span className="truncate">
-                          {t('hostedBy')} {ev.hostName}
-                        </span>
-                        {typeof ev.participantCount === 'number' &&
-                        typeof ev.respondedCount === 'number' ? (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="inline-flex items-center gap-1 shrink-0">
-                              <Users className="h-3.5 w-3.5" aria-hidden="true" />
-                              {t('respondedProgress', {
-                                responded: ev.respondedCount,
-                                total: ev.participantCount,
-                              })}
-                            </span>
-                          </>
-                        ) : null}
+                    <div className="space-y-3 border-t border-slate-100 pt-3 dark:border-[#242e3d]">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-2 text-xs text-slate-500 dark:text-slate-400 min-w-0">
+                          <span className="truncate">
+                            {t('hostedBy')} {ev.hostName}
+                          </span>
+                          {typeof ev.participantCount === 'number' &&
+                          typeof ev.respondedCount === 'number' ? (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="inline-flex items-center gap-1 shrink-0">
+                                <Users className="h-3.5 w-3.5" aria-hidden="true" />
+                                {t('respondedProgress', {
+                                  responded: ev.respondedCount,
+                                  total: ev.participantCount,
+                                })}
+                              </span>
+                            </>
+                          ) : null}
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          {role === 'host' && confirmDeleteId !== ev.id ? (
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              aria-label={`${t('deleteEventBtn')}: ${ev.title}`}
+                              onClick={() => {
+                                setDeleteError(false);
+                                setConfirmDeleteId(ev.id);
+                              }}
+                              className="!min-h-[36px] !px-2.5"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            </Button>
+                          ) : null}
+
+                          <Link
+                            href={`/e/${ev.id}`}
+                            className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:border-brand-600 hover:bg-brand-50 hover:text-brand-800 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:hover:border-teal-500 dark:hover:bg-teal-950/60 dark:hover:text-teal-200 transition-colors"
+                          >
+                            <span>{t('openEventBtn')}</span>
+                            <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+                          </Link>
+                        </div>
                       </div>
 
-                      <Link
-                        href={`/e/${ev.id}`}
-                        className="inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-medium text-slate-800 hover:border-brand-600 hover:bg-brand-50 hover:text-brand-800 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:hover:border-teal-500 dark:hover:bg-teal-950/60 dark:hover:text-teal-200 transition-colors"
-                      >
-                        <span>{t('openEventBtn')}</span>
-                        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
-                      </Link>
+                      {role === 'host' && confirmDeleteId === ev.id ? (
+                        <div className="rounded-lg border border-red-200 bg-red-50/80 p-2.5 space-y-2 dark:border-red-900/60 dark:bg-red-950/30">
+                          <p className="text-xs text-red-800 dark:text-red-200">
+                            {t('deleteEventConfirmDesc')}
+                          </p>
+                          <div className="flex items-center justify-end gap-2">
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              disabled={deletingId === ev.id}
+                              onClick={() => setConfirmDeleteId(null)}
+                              className="!min-h-[34px]"
+                            >
+                              {t('cancelBtn')}
+                            </Button>
+                            <Button
+                              variant="danger"
+                              size="sm"
+                              busy={deletingId === ev.id}
+                              onClick={() => handleDeleteEvent(ev.id)}
+                              className="!min-h-[34px]"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                              <span>
+                                {deletingId === ev.id
+                                  ? t('deletingEventBtn')
+                                  : t('confirmDeleteBtn')}
+                              </span>
+                            </Button>
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   </Card>
                 );

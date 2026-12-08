@@ -336,6 +336,11 @@ export const I18N: Record<Lang, Record<string, string>> = {
     copiedTimestampLabel: 'Copied!',
     copyPendingMentionsBtn: 'Copy Pending Mentions',
     copiedMentionsLabel: 'Copied {n} mention(s)!',
+    deleteEventBtn: 'Delete Event',
+    deletingEventBtn: 'Deleting...',
+    deleteEventConfirmDesc: 'Permanently delete this event and all participant responses? This cannot be undone.',
+    confirmDeleteBtn: 'Confirm Delete',
+    toastDeletedEvent: 'Event deleted',
   },
   zh: {
     appName: 'SyncSlot',
@@ -672,6 +677,11 @@ export const I18N: Record<Lang, Record<string, string>> = {
     copiedTimestampLabel: '已複製！',
     copyPendingMentionsBtn: '複製待填成員 @標記',
     copiedMentionsLabel: '已複製 {n} 位成員標記！',
+    deleteEventBtn: '刪除活動',
+    deletingEventBtn: '刪除中...',
+    deleteEventConfirmDesc: '確定要永久刪除此活動與所有參加者的回覆嗎？此動作無法復原。',
+    confirmDeleteBtn: '確認刪除',
+    toastDeletedEvent: '已刪除活動',
   },
 };
 

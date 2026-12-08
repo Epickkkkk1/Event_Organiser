@@ -14,7 +14,7 @@ import {
 } from '@/app/api/events/[id]/participants/[pid]/route';
 import { POST as participantsPost } from '@/app/api/events/[id]/participants/route';
 import { POST as rejoinPost } from '@/app/api/events/[id]/rejoin/route';
-import { GET as eventGet, PATCH as eventPatch } from '@/app/api/events/[id]/route';
+import { DELETE as eventDelete, GET as eventGet, PATCH as eventPatch } from '@/app/api/events/[id]/route';
 import { POST as unlockPost } from '@/app/api/events/[id]/unlock/route';
 import { GET as eventsGet, POST as eventsPost } from '@/app/api/events/route';
 import { GET as routinesGet, PUT as routinesPut } from '@/app/api/me/routines/route';
@@ -59,7 +59,9 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
 
   beforeAll(() => {
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SECRET_KEY;
     process.env.EVENTS_DB_PATH = tempDb;
     process.env.SESSION_SECRET = 'vitest-discord-auth-secret';
     delete process.env.DISCORD_CLIENT_ID;
@@ -76,7 +78,9 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
       ENABLE_DEV_AUTH: 'true',
     };
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SECRET_KEY;
     delete process.env.DISCORD_CLIENT_ID;
     delete process.env.DISCORD_CLIENT_SECRET;
     delete process.env.DISCORD_ALLOWED_GUILD_IDS;
@@ -498,6 +502,26 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
     );
     expect(hostDelete.status).toBe(200);
     expect((await hostDelete.json()).participants).toHaveLength(1);
+
+    // Member1 cannot delete event (403), Host CAN delete event (200) and event becomes 404
+    const m1DeleteEvent = await eventDelete(
+      jsonRequest(`http://localhost:3000/api/events/${eventId}`, 'DELETE', undefined, member1Cookie),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(m1DeleteEvent.status).toBe(403);
+
+    const hostDeleteEvent = await eventDelete(
+      jsonRequest(`http://localhost:3000/api/events/${eventId}`, 'DELETE', undefined, hostCookie),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(hostDeleteEvent.status).toBe(200);
+    expect(await hostDeleteEvent.json()).toEqual({ ok: true });
+
+    const getDeletedEvent = await eventGet(
+      new Request(`http://localhost:3000/api/events/${eventId}`, { headers: { cookie: hostCookie } }),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(getDeletedEvent.status).toBe(404);
 
     // Logout clears cookie
     const logoutRes = await logoutPost(new Request('http://localhost:3000/api/auth/logout', { method: 'POST' }));

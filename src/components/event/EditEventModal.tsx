@@ -1,6 +1,6 @@
 'use client';
 
-import { Hash, Lock, Server, X } from 'lucide-react';
+import { Hash, Lock, Server, Trash2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
@@ -30,6 +30,7 @@ interface EditEventModalProps {
     restrictToGuild?: boolean;
     discordChannelId?: string | null;
   }) => Promise<void>;
+  onDelete?: () => Promise<void>;
   onToast: (msg: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -40,6 +41,7 @@ export function EditEventModal({
   event,
   onClose,
   onSave,
+  onDelete,
   onToast,
 }: EditEventModalProps) {
   const { lang, t } = useAppPreferences();
@@ -60,6 +62,8 @@ export function EditEventModal({
   const [botConfigured, setBotConfigured] = useState<boolean | null>(null);
   const [botGuilds, setBotGuilds] = useState<DiscordGuildChannels[]>([]);
   const [saving, setSaving] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -425,13 +429,65 @@ export function EditEventModal({
             ) : null}
           </div>
 
-          <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-[#242e3d]">
-            <Button variant="secondary" onClick={onClose}>
-              {t('cancelBtn')}
-            </Button>
-            <Button type="submit" variant="primary" busy={saving}>
-              {t('saveChangesBtn')}
-            </Button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-[#242e3d]">
+            {onDelete ? (
+              confirmingDelete ? (
+                <div className="w-full rounded-xl border border-red-200 bg-red-50/80 p-3 space-y-2.5 dark:border-red-900/60 dark:bg-red-950/30">
+                  <p className="text-xs font-medium text-red-800 dark:text-red-200">
+                    {t('deleteEventConfirmDesc')}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={deleting}
+                      onClick={() => setConfirmingDelete(false)}
+                    >
+                      {t('cancelBtn')}
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      busy={deleting}
+                      onClick={async () => {
+                        setDeleting(true);
+                        try {
+                          await onDelete();
+                        } finally {
+                          setDeleting(false);
+                        }
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{deleting ? t('deletingEventBtn') : t('confirmDeleteBtn')}</span>
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  disabled={saving}
+                  onClick={() => setConfirmingDelete(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t('deleteEventBtn')}</span>
+                </Button>
+              )
+            ) : (
+              <span />
+            )}
+
+            {!confirmingDelete ? (
+              <div className="flex items-center gap-2 ml-auto">
+                <Button variant="secondary" disabled={deleting} onClick={onClose}>
+                  {t('cancelBtn')}
+                </Button>
+                <Button type="submit" variant="primary" busy={saving} disabled={deleting}>
+                  {t('saveChangesBtn')}
+                </Button>
+              </div>
+            ) : null}
           </div>
         </form>
       </Card>

@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS public.event_signals (
 
 -- Enable Row Level Security (RLS) on all tables.
 -- users, user_routines, events, participants, and recurring_rules have NO anon policies so direct client
--- access is completely blocked (only the Next.js server uses SUPABASE_SERVICE_ROLE_KEY).
+-- access is completely blocked (only the Next.js server uses SUPABASE_SECRET_KEY / legacy SUPABASE_SERVICE_ROLE_KEY).
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_routines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.events ENABLE ROW LEVEL SECURITY;
@@ -151,3 +151,16 @@ BEGIN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.event_signals;
   END IF;
 END $$;
+
+-- Explicit table grants (required on newer Supabase projects where new tables
+-- do not automatically grant privileges to service_role / anon).
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON TABLE
+  public.users,
+  public.user_routines,
+  public.events,
+  public.participants,
+  public.recurring_rules,
+  public.event_signals
+  TO service_role;
+GRANT SELECT ON TABLE public.event_signals TO anon, authenticated;

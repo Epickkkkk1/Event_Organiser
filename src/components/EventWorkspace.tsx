@@ -2,6 +2,7 @@
 
 import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
@@ -51,6 +52,7 @@ export function EventWorkspace({
   initialData,
   initialErrorCode = null,
 }: EventWorkspaceProps) {
+  const router = useRouter();
   const { lang, t } = useAppPreferences();
   const { user, loading: authLoading } = useAuth();
 
@@ -70,6 +72,7 @@ export function EventWorkspace({
   const autoSwitchedRef = useRef((initialData?.participants.length ?? 0) > 8);
   const initializedViewRef = useRef(Boolean(initialData));
   const autoOpenedJoinRef = useRef(false);
+  const autoOpenedScheduleRef = useRef(false);
   const prevUserIdRef = useRef<string | null>(null);
 
   const [hoverSpotlightId, setHoverSpotlightId] = useState<string | null>(null);
@@ -90,6 +93,8 @@ export function EventWorkspace({
     lastKey: string | null;
     snapshotManual: string[];
     snapshotRules: RecurringRule[];
+    latestManual: string[] | null;
+    latestRules: RecurringRule[] | null;
   }>({
     active: false,
     action: null,
@@ -97,6 +102,8 @@ export function EventWorkspace({
     lastKey: null,
     snapshotManual: [],
     snapshotRules: [],
+    latestManual: null,
+    latestRules: null,
   });
 
   const showToast = useCallback((msg: string, tone: 'info' | 'success' | 'warning' = 'info') => {
@@ -227,6 +234,15 @@ export function EventWorkspace({
     if (!data || !data.viewer.participantId) return null;
     return data.participants.find((p) => p.id === data.viewer.participantId) || null;
   }, [data]);
+  const activeUserRef = useRef<ParticipantDTO | null>(activeUser);
+  activeUserRef.current = activeUser;
+
+  useEffect(() => {
+    if (activeUser?.status === 'pending' && !autoOpenedScheduleRef.current) {
+      autoOpenedScheduleRef.current = true;
+      setRightTab('mySchedule');
+    }
+  }, [activeUser?.id, activeUser?.status]);
 
   const effectiveRequiredIds = useMemo(() => {
     const set = new Set<string>();
@@ -356,6 +372,8 @@ export function EventWorkspace({
       }
 
       const nextManualArr = [...nextManual];
+      dr.latestManual = nextManualArr;
+      dr.latestRules = nextRules;
       setData((prev) =>
         prev
           ? {
@@ -404,6 +422,8 @@ export function EventWorkspace({
           ...r,
           exceptions: [...r.exceptions],
         })),
+        latestManual: null,
+        latestRules: null,
       };
       setIsDragging(true);
       applyDragOptimistically(key);
@@ -425,19 +445,24 @@ export function EventWorkspace({
       const dr = dragRef.current;
       if (!dr.active) return;
       const action = dr.action;
+      const manualToSave = dr.latestManual;
+      const rulesToSave = dr.latestRules;
       dr.active = false;
       dr.action = null;
       dr.startKey = null;
       dr.lastKey = null;
+      dr.latestManual = null;
+      dr.latestRules = null;
       setIsDragging(false);
 
       if (action === 'add-exception') showToast(t('toastMarkedException'), 'info');
       else if (action === 'remove-exception') showToast(t('toastRestoredSlot'), 'info');
 
-      if (activeUser) {
-        persistParticipantUpdate(activeUser.id, {
-          manualBusy: activeUser.manualBusy,
-          recurringRules: activeUser.recurringRules,
+      const currentUser = activeUserRef.current;
+      if (currentUser && manualToSave !== null && rulesToSave !== null) {
+        persistParticipantUpdate(currentUser.id, {
+          manualBusy: manualToSave,
+          recurringRules: rulesToSave,
         });
       }
     };
@@ -450,7 +475,7 @@ export function EventWorkspace({
       window.removeEventListener('touchend', finishDrag);
       window.removeEventListener('touchcancel', finishDrag);
     };
-  }, [activeUser, persistParticipantUpdate, showToast, t]);
+  }, [persistParticipantUpdate, showToast, t]);
 
   const handleShareLink = async () => {
     const shareUrl = `${window.location.origin}/e/${eventId}`;
@@ -490,6 +515,24 @@ export function EventWorkspace({
       setPreviewMatchId(null);
       setShowEditModal(false);
       showToast(t('toastUpdatedEvent'), 'success');
+    } catch {
+      showToast(t('toastActionFailed'), 'warning');
+    }
+  };
+
+  const handleDeleteEvent = async () => {
+    try {
+      const res = await fetch(`/api/events/${eventId}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        showToast(t('toastActionFailed'), 'warning');
+        return;
+      }
+      setShowEditModal(false);
+      showToast(t('toastDeletedEvent'), 'success');
+      router.push('/');
     } catch {
       showToast(t('toastActionFailed'), 'warning');
     }
@@ -1159,6 +1202,7 @@ export function EventWorkspace({
           event={data.event}
           onClose={() => setShowEditModal(false)}
           onSave={handleSaveEventEdits}
+          onDelete={handleDeleteEvent}
           onToast={showToast}
         />
       )}

@@ -66,8 +66,8 @@ Copy `.env.example` to `.env.local` for local configuration or add these in **Ve
 | --- | --- | --- |
 | `NEXT_PUBLIC_APP_URL` | Recommended | Public base URL of the app (e.g. `http://localhost:3000` or `https://syncslot.vercel.app`), used for Discord embed links. |
 | `NEXT_PUBLIC_SUPABASE_URL` | Production | Supabase Project URL. Leave unset locally to use SQLite. |
-| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Production | Supabase `anon` public key (used by browser Realtime). |
-| `SUPABASE_SERVICE_ROLE_KEY` | Production | Supabase `service_role` secret key (server-only; never expose to the browser). |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Production | Supabase Publishable key (`sb_publishable_...`, used by browser Realtime; also falls back to `NEXT_PUBLIC_SUPABASE_ANON_KEY`). |
+| `SUPABASE_SECRET_KEY` | Production | Supabase Secret key (`sb_secret_...`, server-only; never expose to the browser; also falls back to `SUPABASE_SERVICE_ROLE_KEY`). |
 | `SESSION_SECRET` | Production | Secret key used to HMAC-SHA256 sign the `syncslot_session` cookie (e.g. `openssl rand -hex 32`). |
 | `DISCORD_CLIENT_ID` | For Discord OAuth | Discord Application OAuth2 Client ID. |
 | `DISCORD_CLIENT_SECRET` | For Discord OAuth | Discord Application OAuth2 Client Secret. |
@@ -82,7 +82,7 @@ Copy `.env.example` to `.env.local` for local configuration or add these in **Ve
 ### Step 1: Set Up Supabase (Database + Live Realtime)
 1. Sign in at [supabase.com](https://supabase.com) (free, no credit card) and click **New Project**.
 2. Open **SQL Editor** in your Supabase project, paste the entire contents of [`supabase/schema.sql`](supabase/schema.sql), and click **Run**.
-3. Go to **Project Settings → API** and copy `Project URL` (`NEXT_PUBLIC_SUPABASE_URL`), `anon` `public` key (`NEXT_PUBLIC_SUPABASE_ANON_KEY`), and `service_role` `secret` key (`SUPABASE_SERVICE_ROLE_KEY`).
+3. Go to **Project Settings → API Keys** and copy **Project URL** (`NEXT_PUBLIC_SUPABASE_URL`), **Publishable key** (`NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`), and **Secret key** (`SUPABASE_SECRET_KEY`).
 
 ### Step 2: Push to GitHub
 ```bash

@@ -13,6 +13,7 @@ import {
   parseSessionCookieValue,
 } from '@/lib/server/auth';
 import { getDb } from '@/lib/server/db';
+import { isSupabaseConfigured } from '@/lib/server/eventService';
 import { getSqliteRepo } from '@/lib/server/sqliteRepo';
 
 describe('Auth Session & Config Helpers', () => {
@@ -87,6 +88,28 @@ describe('Auth Session & Config Helpers', () => {
     process.env.DISCORD_ALLOWED_GUILD_IDS = 'g2, g3';
     expect(isGuildAllowedByApp(['g1'])).toBe(false);
     expect(isGuildAllowedByApp(['g1', 'g3'])).toBe(true);
+  });
+
+  it('recognizes both modern publishable/secret and legacy Supabase env pairs', () => {
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_SECRET_KEY;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    expect(isSupabaseConfigured()).toBe(false);
+
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
+    process.env.SUPABASE_SECRET_KEY = 'sb_secret_test_key';
+    expect(isSupabaseConfigured()).toBe(true);
+
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    process.env.SUPABASE_URL = 'https://example.supabase.co';
+    expect(isSupabaseConfigured()).toBe(true);
+
+    delete process.env.SUPABASE_URL;
+    delete process.env.SUPABASE_SECRET_KEY;
+    process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://example.supabase.co';
+    process.env.SUPABASE_SERVICE_ROLE_KEY = 'legacy_service_role_jwt';
+    expect(isSupabaseConfigured()).toBe(true);
   });
 });
 

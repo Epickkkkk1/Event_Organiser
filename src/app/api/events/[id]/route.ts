@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { getAuthorizedEvent, updateEvent } from '@/lib/server/eventService';
+import { deleteEvent, getAuthorizedEvent, updateEvent } from '@/lib/server/eventService';
 import {
   handleRouteError,
   readAuthContext,
@@ -28,6 +28,18 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     const body = await req.json();
     const updated = await updateEvent(id, { session, hostToken }, body);
     return NextResponse.json(updated);
+  } catch (err) {
+    return handleRouteError(err);
+  }
+}
+
+export async function DELETE(req: Request, context: { params: Promise<{ id: string }> }) {
+  try {
+    const { id } = await context.params;
+    const session = requireSessionFromRequest(req);
+    const { hostToken } = readAuthContext(req);
+    await deleteEvent(id, { session, hostToken });
+    return NextResponse.json({ ok: true });
   } catch (err) {
     return handleRouteError(err);
   }
