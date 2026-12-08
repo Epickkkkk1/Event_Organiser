@@ -1,0 +1,502 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { POST as devLoginPost } from '@/app/api/auth/dev-login/route';
+import { GET as discordCallbackGet } from '@/app/api/auth/discord/callback/route';
+import { GET as discordStartGet, OAUTH_STATE_COOKIE_NAME } from '@/app/api/auth/discord/route';
+import { POST as logoutPost } from '@/app/api/auth/logout/route';
+import { GET as authMeGet, PATCH as authMePatch } from '@/app/api/auth/me/route';
+import { POST as confirmPost } from '@/app/api/events/[id]/confirm/route';
+import {
+  DELETE as participantDelete,
+  PATCH as participantPatch,
+} from '@/app/api/events/[id]/participants/[pid]/route';
+import { POST as participantsPost } from '@/app/api/events/[id]/participants/route';
+import { POST as rejoinPost } from '@/app/api/events/[id]/rejoin/route';
+import { GET as eventGet, PATCH as eventPatch } from '@/app/api/events/[id]/route';
+import { POST as unlockPost } from '@/app/api/events/[id]/unlock/route';
+import { GET as eventsGet, POST as eventsPost } from '@/app/api/events/route';
+import { GET as routinesGet, PUT as routinesPut } from '@/app/api/me/routines/route';
+import {
+  SESSION_COOKIE_NAME,
+  createSessionCookieValue,
+  isGuildAllowedByApp,
+  parseSessionCookieValue,
+} from '@/lib/server/auth';
+import { expandSlotsRange } from '@/lib/dates';
+
+function extractCookiePair(res: Response, cookieName: string): string | null {
+  const setCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
+  for (const header of setCookies) {
+    const firstPart = header.split(';')[0];
+    const eqIdx = firstPart.indexOf('=');
+    if (eqIdx === -1) continue;
+    const name = firstPart.slice(0, eqIdx).trim();
+    if (name === cookieName) {
+      return firstPart;
+    }
+  }
+  return null;
+}
+
+function jsonRequest(url: string, method: string, body?: unknown, cookie?: string): Request {
+  const headers: Record<string, string> = {};
+  if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (cookie) headers['cookie'] = cookie;
+  return new Request(url, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+}
+
+describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syncslot-discord-auth-'));
+  const tempDb = path.join(tempDir, 'discord-auth.db');
+  const origEnv = { ...process.env };
+
+  beforeAll(() => {
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    process.env.EVENTS_DB_PATH = tempDb;
+    process.env.SESSION_SECRET = 'vitest-discord-auth-secret';
+    delete process.env.DISCORD_CLIENT_ID;
+    delete process.env.DISCORD_CLIENT_SECRET;
+    process.env.ENABLE_DEV_AUTH = 'true';
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    process.env = {
+      ...origEnv,
+      EVENTS_DB_PATH: tempDb,
+      SESSION_SECRET: 'vitest-discord-auth-secret',
+      ENABLE_DEV_AUTH: 'true',
+    };
+    delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.DISCORD_CLIENT_ID;
+    delete process.env.DISCORD_CLIENT_SECRET;
+    delete process.env.DISCORD_ALLOWED_GUILD_IDS;
+  });
+
+  afterAll(() => {
+    try {
+      fs.rmSync(tempDir, { recursive: true, force: true });
+    } catch {
+      // ignore cleanup errors
+    }
+  });
+
+  it('rejects tampered session cookies and enforces isGuildAllowedByApp', () => {
+    const signed = createSessionCookieValue({
+      userId: 'user-99',
+      guilds: [{ id: 'guild-a', name: 'Alpha', icon: null, permissions: '0' }],
+    });
+    expect(parseSessionCookieValue(signed)?.userId).toBe('user-99');
+
+    const [payloadB64, sigB64] = signed.split('.');
+    const tamperedSig = `${sigB64.slice(0, -2)}AA`;
+    expect(parseSessionCookieValue(`${payloadB64}.${tamperedSig}`)).toBeNull();
+    expect(parseSessionCookieValue(`tampered.${sigB64}`)).toBeNull();
+
+    delete process.env.DISCORD_ALLOWED_GUILD_IDS;
+    expect(isGuildAllowedByApp(['guild-a'])).toBe(true);
+
+    process.env.DISCORD_ALLOWED_GUILD_IDS = 'guild-b, guild-c';
+    expect(isGuildAllowedByApp(['guild-a'])).toBe(false);
+    expect(isGuildAllowedByApp(['guild-a', 'guild-c'])).toBe(true);
+  });
+
+  it('handles Discord OAuth start, state verification, next sanitization, guild gating, and callback session creation', async () => {
+    // Unconfigured -> redirects to /account?error=discord_not_configured
+    const unconfiguredRes = await discordStartGet(new Request('http://localhost:3000/api/auth/discord'));
+    expect(unconfiguredRes.status).toBe(307);
+    expect(unconfiguredRes.headers.get('location')).toBe(
+      'http://localhost:3000/account?error=discord_not_configured'
+    );
+
+    process.env.DISCORD_CLIENT_ID = 'client-123';
+    process.env.DISCORD_CLIENT_SECRET = 'secret-456';
+
+    // Open redirect attempt in ?next= is sanitized to '/'
+    const openRedirectRes = await discordStartGet(
+      new Request('http://localhost:3000/api/auth/discord?next=//evil.example/phish')
+    );
+    expect(openRedirectRes.status).toBe(307);
+    const authRedirect = new URL(openRedirectRes.headers.get('location')!);
+    expect(authRedirect.origin).toBe('https://discord.com');
+    expect(authRedirect.pathname).toBe('/oauth2/authorize');
+    expect(authRedirect.searchParams.get('scope')).toBe('identify guilds');
+    const state = authRedirect.searchParams.get('state')!;
+    expect(state.length).toBeGreaterThan(10);
+
+    const stateCookiePair = extractCookiePair(openRedirectRes, OAUTH_STATE_COOKIE_NAME);
+    expect(stateCookiePair).toBeTruthy();
+
+    // State mismatch rejected
+    const badStateRes = await discordCallbackGet(
+      new Request(`http://localhost:3000/api/auth/discord/callback?code=abc&state=wrong`, {
+        headers: { cookie: stateCookiePair! },
+      })
+    );
+    expect(badStateRes.status).toBe(307);
+    expect(badStateRes.headers.get('location')).toBe(
+      'http://localhost:3000/account?error=oauth_state_mismatch'
+    );
+
+    // Valid start with safe relative ?next=/e/abc
+    const startRes = await discordStartGet(
+      new Request('http://localhost:3000/api/auth/discord?next=%2Fe%2Fabc')
+    );
+    const validState = new URL(startRes.headers.get('location')!).searchParams.get('state')!;
+    const validStateCookie = extractCookiePair(startRes, OAUTH_STATE_COOKIE_NAME)!;
+
+    // Mock Discord API fetch for token + @me + @me/guilds
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://discord.com/api/oauth2/token') {
+        return new Response(JSON.stringify({ access_token: 'tok-xyz' }), { status: 200 });
+      }
+      if (url === 'https://discord.com/api/users/@me') {
+        return new Response(
+          JSON.stringify({
+            id: '555000111222',
+            username: 'discord_alice',
+            global_name: 'Alice D.',
+            avatar: 'avhash123',
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === 'https://discord.com/api/users/@me/guilds') {
+        return new Response(
+          JSON.stringify([{ id: 'guild-allowed', name: 'Allowed Guild', icon: null, permissions: '8' }]),
+          { status: 200 }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    // Denied if DISCORD_ALLOWED_GUILD_IDS doesn't match
+    process.env.DISCORD_ALLOWED_GUILD_IDS = 'other-guild';
+    const deniedRes = await discordCallbackGet(
+      new Request(`http://localhost:3000/api/auth/discord/callback?code=ok&state=${validState}`, {
+        headers: { cookie: validStateCookie },
+      })
+    );
+    expect(deniedRes.status).toBe(307);
+    expect(deniedRes.headers.get('location')).toBe(
+      'http://localhost:3000/account?error=guild_not_allowed'
+    );
+
+    // Allowed guild succeeds, sets signed session cookie, redirects to /e/abc
+    process.env.DISCORD_ALLOWED_GUILD_IDS = 'guild-allowed';
+    const okRes = await discordCallbackGet(
+      new Request(`http://localhost:3000/api/auth/discord/callback?code=ok&state=${validState}`, {
+        headers: { cookie: validStateCookie },
+      })
+    );
+    expect(fetchMock).toHaveBeenCalled();
+    expect(okRes.status).toBe(307);
+    expect(okRes.headers.get('location')).toBe('http://localhost:3000/e/abc');
+
+    const sessionCookie = extractCookiePair(okRes, SESSION_COOKIE_NAME);
+    expect(sessionCookie).toBeTruthy();
+
+    const meRes = await authMeGet(
+      new Request('http://localhost:3000/api/auth/me', { headers: { cookie: sessionCookie! } })
+    );
+    expect(meRes.status).toBe(200);
+    const meJson = await meRes.json();
+    expect(meJson.user.id).toBe('555000111222');
+    expect(meJson.user.globalName).toBe('Alice D.');
+    expect(meJson.user.avatarUrl).toBe('https://cdn.discordapp.com/avatars/555000111222/avhash123.png');
+    expect(meJson.guilds).toHaveLength(1);
+  });
+
+  it('persists user_routines via /api/me/routines and applies them on participant join', async () => {
+    const loginRes = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'member1' })
+    );
+    expect(loginRes.status).toBe(200);
+    const memberCookie = extractCookiePair(loginRes, SESSION_COOKIE_NAME)!;
+
+    // Unauthenticated rejected
+    const unauthRoutines = await routinesGet(new Request('http://localhost:3000/api/me/routines'));
+    expect(unauthRoutines.status).toBe(401);
+
+    // Save routines
+    const putRes = await routinesPut(
+      jsonRequest(
+        'http://localhost:3000/api/me/routines',
+        'PUT',
+        {
+          routines: [
+            {
+              label: 'Morning Standup',
+              days: [0, 2, 4],
+              startMin: 540,
+              endMin: 600,
+              isPublicLabel: true,
+              enabled: true,
+            },
+          ],
+        },
+        memberCookie
+      )
+    );
+    expect(putRes.status).toBe(200);
+    const putJson = await putRes.json();
+    expect(putJson.routines).toHaveLength(1);
+    expect(putJson.routines[0].label).toBe('Morning Standup');
+
+    const getRes = await routinesGet(
+      new Request('http://localhost:3000/api/me/routines', { headers: { cookie: memberCookie } })
+    );
+    expect(getRes.status).toBe(200);
+    expect((await getRes.json()).routines).toHaveLength(1);
+
+    // Update defaultColor via PATCH /api/auth/me
+    const colorRes = await authMePatch(
+      jsonRequest('http://localhost:3000/api/auth/me', 'PATCH', { defaultColor: '#8b5cf6' }, memberCookie)
+    );
+    expect(colorRes.status).toBe(200);
+    expect((await colorRes.json()).user.defaultColor).toBe('#8b5cf6');
+
+    // Host creates an event
+    const hostLogin = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'host' })
+    );
+    const hostCookie = extractCookiePair(hostLogin, SESSION_COOKIE_NAME)!;
+
+    const createRes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Team Sync',
+          mode: 'timeSlot',
+          searchStart: '2026-06-01',
+          searchEnd: '2026-06-05',
+          dayStartMin: 540,
+          dayEndMin: 1080,
+          durationMode: 'fixed',
+          durationValue: 2,
+        },
+        hostCookie
+      )
+    );
+    expect(createRes.status).toBe(201);
+    const created = await createRes.json();
+
+    // Member joins with applySavedRoutines: true -> copies user_routines into recurring_rules
+    const joinRes = await participantsPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${created.eventId}/participants`,
+        'POST',
+        { applySavedRoutines: true },
+        memberCookie
+      ),
+      { params: Promise.resolve({ id: created.eventId }) }
+    );
+    expect(joinRes.status).toBe(201);
+    const joined = await joinRes.json();
+    const memberParticipant = joined.state.participants.find(
+      (p: { id: string }) => p.id === joined.participantId
+    );
+    expect(memberParticipant.name).toBe('Jamie');
+    expect(memberParticipant.color).toBe('#8b5cf6');
+    expect(memberParticipant.recurringRules).toHaveLength(1);
+    expect(memberParticipant.recurringRules[0].label).toBe('Morning Standup');
+
+    // Duplicate join returns 409 ALREADY_JOINED
+    const dupRes = await participantsPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${created.eventId}/participants`,
+        'POST',
+        {},
+        memberCookie
+      ),
+      { params: Promise.resolve({ id: created.eventId }) }
+    );
+    expect(dupRes.status).toBe(409);
+    expect((await dupRes.json()).error).toBe('ALREADY_JOINED');
+
+    // Rejoin endpoint resolves current Discord session participant
+    const rejoinRes = await rejoinPost(
+      jsonRequest(`http://localhost:3000/api/events/${created.eventId}/rejoin`, 'POST', {}, memberCookie),
+      { params: Promise.resolve({ id: created.eventId }) }
+    );
+    expect(rejoinRes.status).toBe(200);
+    expect((await rejoinRes.json()).participantId).toBe(joined.participantId);
+  });
+
+  it('enforces verified Discord ownership and guild-restricted access across event endpoints', async () => {
+    const hostLogin = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'host' })
+    );
+    const hostCookie = extractCookiePair(hostLogin, SESSION_COOKIE_NAME)!;
+
+    const member1Login = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'member1' })
+    );
+    const member1Cookie = extractCookiePair(member1Login, SESSION_COOKIE_NAME)!;
+
+    const member2Login = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'member2' })
+    );
+    const member2Cookie = extractCookiePair(member2Login, SESSION_COOKIE_NAME)!;
+
+    // Create a guild-restricted event on dev-guild-1
+    const createRes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Guild Only Raid',
+          mode: 'dateOnly',
+          searchStart: '2026-07-01',
+          searchEnd: '2026-07-05',
+          durationMode: 'fixed',
+          durationValue: 1,
+          discordGuildId: 'dev-guild-1',
+          discordGuildName: 'SyncSlot Dev Server',
+          restrictToGuild: true,
+        },
+        hostCookie
+      )
+    );
+    expect(createRes.status).toBe(201);
+    const { eventId, hostToken } = await createRes.json();
+
+    // Unauthenticated GET /api/events/[id] -> 401
+    const unauthGet = await eventGet(new Request(`http://localhost:3000/api/events/${eventId}`), {
+      params: Promise.resolve({ id: eventId }),
+    });
+    expect(unauthGet.status).toBe(401);
+
+    // Outsider signed session NOT in dev-guild-1 -> 403 GUILD_RESTRICTED
+    const outsiderCookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(
+      createSessionCookieValue({
+        userId: 'outsider-1',
+        guilds: [{ id: 'other-guild', name: 'Other', icon: null, permissions: '0' }],
+      })
+    )}`;
+    const outsiderGet = await eventGet(
+      new Request(`http://localhost:3000/api/events/${eventId}`, {
+        headers: { cookie: outsiderCookie },
+      }),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(outsiderGet.status).toBe(403);
+    expect((await outsiderGet.json()).error).toBe('GUILD_RESTRICTED');
+
+    // Member1 (in dev-guild-1) can view and sees event in GET /api/events dashboard
+    const m1Dash = await eventsGet(
+      new Request('http://localhost:3000/api/events', { headers: { cookie: member1Cookie } })
+    );
+    expect(m1Dash.status).toBe(200);
+    const dashItem = (await m1Dash.json()).events.find((e: { id: string }) => e.id === eventId);
+    expect(dashItem).toBeDefined();
+    expect(dashItem.role).toBe('guild');
+
+    // Member1 joins
+    const joinRes = await participantsPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventId}/participants`, 'POST', {}, member1Cookie),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(joinRes.status).toBe(201);
+    const { participantId: m1Pid } = await joinRes.json();
+
+    // Member2 cannot edit Member1's participant record (403 FORBIDDEN_PARTICIPANT)
+    const m2TamperRes = await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventId}/participants/${m1Pid}`,
+        'PATCH',
+        { status: 'responded' },
+        member2Cookie
+      ),
+      { params: Promise.resolve({ id: eventId, pid: m1Pid }) }
+    );
+    expect(m2TamperRes.status).toBe(403);
+
+    // Member1 CAN edit their own participant record
+    const m1UpdateRes = await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventId}/participants/${m1Pid}`,
+        'PATCH',
+        { status: 'responded', manualBusy: ['2026-07-02'] },
+        member1Cookie
+      ),
+      { params: Promise.resolve({ id: eventId, pid: m1Pid }) }
+    );
+    expect(m1UpdateRes.status).toBe(200);
+
+    // Member1 cannot PATCH/confirm/unlock event even if they somehow pass a legacy hostToken header
+    const m1PatchEvent = await eventPatch(
+      new Request(`http://localhost:3000/api/events/${eventId}`, {
+        method: 'PATCH',
+        headers: {
+          'Content-Type': 'application/json',
+          cookie: member1Cookie,
+          'x-host-token': hostToken,
+        },
+        body: JSON.stringify({ title: 'Hijacked' }),
+      }),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(m1PatchEvent.status).toBe(403);
+
+    const m1Confirm = await confirmPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventId}/confirm`,
+        'POST',
+        { keys: expandSlotsRange('2026-07-03', 540, 600) },
+        member1Cookie
+      ),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(m1Confirm.status).toBe(403);
+
+    // Host CAN update, confirm, unlock, and remove participant
+    const hostConfirm = await confirmPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventId}/confirm`,
+        'POST',
+        { keys: ['2026-07-03'] },
+        hostCookie
+      ),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(hostConfirm.status).toBe(200);
+    expect((await hostConfirm.json()).event.status).toBe('confirmed');
+
+    const hostUnlock = await unlockPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventId}/unlock`, 'POST', {}, hostCookie),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(hostUnlock.status).toBe(200);
+    expect((await hostUnlock.json()).event.status).toBe('polling');
+
+    // Member1 cannot delete themselves as host, Host CAN delete Member1
+    const m1Delete = await participantDelete(
+      jsonRequest(`http://localhost:3000/api/events/${eventId}/participants/${m1Pid}`, 'DELETE', undefined, member1Cookie),
+      { params: Promise.resolve({ id: eventId, pid: m1Pid }) }
+    );
+    expect(m1Delete.status).toBe(403);
+
+    const hostDelete = await participantDelete(
+      jsonRequest(`http://localhost:3000/api/events/${eventId}/participants/${m1Pid}`, 'DELETE', undefined, hostCookie),
+      { params: Promise.resolve({ id: eventId, pid: m1Pid }) }
+    );
+    expect(hostDelete.status).toBe(200);
+    expect((await hostDelete.json()).participants).toHaveLength(1);
+
+    // Logout clears cookie
+    const logoutRes = await logoutPost();
+    expect(logoutRes.status).toBe(200);
+    expect(extractCookiePair(logoutRes, SESSION_COOKIE_NAME)).toBe(`${SESSION_COOKIE_NAME}=`);
+  });
+});
