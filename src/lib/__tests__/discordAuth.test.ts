@@ -33,6 +33,7 @@ import {
   parseSessionCookieValue,
 } from '@/lib/server/auth';
 import { expandSlotsRange } from '@/lib/dates';
+import { getRepo } from '@/lib/server/eventService';
 
 function extractCookiePair(res: Response, cookieName: string): string | null {
   const setCookies = res.headers.getSetCookie ? res.headers.getSetCookie() : [];
@@ -772,5 +773,373 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
     );
     expect(delRes.status).toBe(200);
     expect((await delRes.json()).busyBlocks).toHaveLength(1);
+  });
+
+  it('blocks attending members on confirmed events across other events and /api/calendar, respects conflicts & guild privacy, and clears on remove/unlock/delete', async () => {
+    const repo = await getRepo();
+
+    const hostLogin = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'host' })
+    );
+    const hostCookie = extractCookiePair(hostLogin, SESSION_COOKIE_NAME)!;
+
+    const m1Login = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'member1' })
+    );
+    const m1Cookie = extractCookiePair(m1Login, SESSION_COOKIE_NAME)!;
+
+    const m2Login = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'member2' })
+    );
+    const m2Cookie = extractCookiePair(m2Login, SESSION_COOKIE_NAME)!;
+
+    // Create Event A (timeSlot) on 2026-10-10 13:00-18:00 restricted to dev-guild-1
+    const createARes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Confirmed Raid',
+          mode: 'timeSlot',
+          searchStart: '2026-10-10',
+          searchEnd: '2026-10-10',
+          dayStartMin: 780, // 13:00
+          dayEndMin: 1080, // 18:00
+          durationMode: 'fixed',
+          durationValue: 4, // 2h
+          discordGuildId: 'dev-guild-1',
+          restrictToGuild: true,
+        },
+        hostCookie
+      )
+    );
+    expect(createARes.status).toBe(201);
+    const { eventId: eventAId } = await createARes.json();
+
+    // Create Event B (timeSlot) on 2026-10-10 13:00-18:00 (unrestricted)
+    const createBRes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Competing Meetup',
+          mode: 'timeSlot',
+          searchStart: '2026-10-10',
+          searchEnd: '2026-10-10',
+          dayStartMin: 780,
+          dayEndMin: 1080,
+          durationMode: 'fixed',
+          durationValue: 2, // 1h
+        },
+        hostCookie
+      )
+    );
+    expect(createBRes.status).toBe(201);
+    const { eventId: eventBId } = await createBRes.json();
+
+    // Member1 joins Event A and responds free
+    const joinAM1 = await participantsPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventAId}/participants`, 'POST', {}, m1Cookie),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    expect(joinAM1.status).toBe(201);
+    const m1InA = (await joinAM1.json()).participantId as string;
+    await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventAId}/participants/${m1InA}`,
+        'PATCH',
+        { status: 'responded', manualBusy: [] },
+        m1Cookie
+      ),
+      { params: Promise.resolve({ id: eventAId, pid: m1InA }) }
+    );
+
+    // Member2 joins Event A, marks 14:00 (840) busy (conflicts with 14:00-16:00), and responds
+    const joinAM2 = await participantsPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventAId}/participants`, 'POST', {}, m2Cookie),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    expect(joinAM2.status).toBe(201);
+    const m2InA = (await joinAM2.json()).participantId as string;
+    await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventAId}/participants/${m2InA}`,
+        'PATCH',
+        { status: 'responded', manualBusy: ['2026-10-10|840'] },
+        m2Cookie
+      ),
+      { params: Promise.resolve({ id: eventAId, pid: m2InA }) }
+    );
+
+    // Member1 and Member2 join Event B and respond free
+    const joinBM1 = await participantsPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventBId}/participants`, 'POST', {}, m1Cookie),
+      { params: Promise.resolve({ id: eventBId }) }
+    );
+    const m1InB = (await joinBM1.json()).participantId as string;
+    await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventBId}/participants/${m1InB}`,
+        'PATCH',
+        { status: 'responded', manualBusy: [] },
+        m1Cookie
+      ),
+      { params: Promise.resolve({ id: eventBId, pid: m1InB }) }
+    );
+
+    const joinBM2 = await participantsPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventBId}/participants`, 'POST', {}, m2Cookie),
+      { params: Promise.resolve({ id: eventBId }) }
+    );
+    const m2InB = (await joinBM2.json()).participantId as string;
+    await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventBId}/participants/${m2InB}`,
+        'PATCH',
+        { status: 'responded', manualBusy: [] },
+        m2Cookie
+      ),
+      { params: Promise.resolve({ id: eventBId, pid: m2InB }) }
+    );
+
+    // 1. While Event A is still polling, nobody has a confirmedEvent busy block in Event B or /api/calendar
+    const eventBBeforeConfirm = await (
+      await eventGet(
+        new Request(`http://localhost:3000/api/events/${eventBId}`, { headers: { cookie: hostCookie } }),
+        { params: Promise.resolve({ id: eventBId }) }
+      )
+    ).json();
+    for (const p of eventBBeforeConfirm.participants) {
+      const confirmedBlocks = (p.accountBusyBlocks || []).filter(
+        (b: { source?: string }) => b.source === 'confirmedEvent'
+      );
+      expect(confirmedBlocks).toHaveLength(0);
+    }
+
+    const calBeforeConfirm = await (
+      await calendarGet(
+        new Request('http://localhost:3000/api/calendar?month=2026-10', { headers: { cookie: hostCookie } })
+      )
+    ).json();
+    for (const m of calBeforeConfirm.members) {
+      const confirmedBlocks = m.busyBlocks.filter(
+        (b: { source?: string }) => b.source === 'confirmedEvent'
+      );
+      expect(confirmedBlocks).toHaveLength(0);
+    }
+
+    // 2. Host confirms Event A on 2026-10-10 14:00-16:00 (840..930)
+    const confirmRes = await confirmPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventAId}/confirm`,
+        'POST',
+        { keys: ['2026-10-10|840', '2026-10-10|870', '2026-10-10|900', '2026-10-10|930'] },
+        hostCookie
+      ),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    expect(confirmRes.status).toBe(200);
+
+    // Self-exclusion: viewing Event A itself does NOT list Event A in accountBusyBlocks
+    const selfAJson = await (
+      await eventGet(
+        new Request(`http://localhost:3000/api/events/${eventAId}`, { headers: { cookie: hostCookie } }),
+        { params: Promise.resolve({ id: eventAId }) }
+      )
+    ).json();
+    for (const p of selfAJson.participants) {
+      const selfBlocks = (p.accountBusyBlocks || []).filter(
+        (b: { eventId?: string }) => b.eventId === eventAId
+      );
+      expect(selfBlocks).toHaveLength(0);
+    }
+
+    // Event B: Host and Member1 (attending) now have Confirmed Raid busy blocks; Member2 (conflicted) does NOT
+    const eventBAfterConfirm = await (
+      await eventGet(
+        new Request(`http://localhost:3000/api/events/${eventBId}`, { headers: { cookie: hostCookie } }),
+        { params: Promise.resolve({ id: eventBId }) }
+      )
+    ).json();
+    const bHost = eventBAfterConfirm.participants.find(
+      (p: { discordUserId: string }) => p.discordUserId === 'dev-host-1'
+    );
+    const bM1 = eventBAfterConfirm.participants.find(
+      (p: { discordUserId: string }) => p.discordUserId === 'dev-member-1'
+    );
+    const bM2 = eventBAfterConfirm.participants.find(
+      (p: { discordUserId: string }) => p.discordUserId === 'dev-member-2'
+    );
+
+    expect(bHost.accountBusyBlocks).toHaveLength(1);
+    expect(bHost.accountBusyBlocks[0]).toMatchObject({
+      source: 'confirmedEvent',
+      eventId: eventAId,
+      label: 'Confirmed Raid',
+      dateStart: '2026-10-10',
+      startMin: 840,
+      endMin: 960,
+    });
+    expect(bM1.accountBusyBlocks).toHaveLength(1);
+    expect(bM1.accountBusyBlocks[0]).toMatchObject({
+      source: 'confirmedEvent',
+      eventId: eventAId,
+      label: 'Confirmed Raid',
+    });
+    expect(bM2.accountBusyBlocks).toHaveLength(0);
+
+    // Consensus on Event B marks 14:00-16:00 unavailable for Member1 (so only 13:00-14:00 or 16:00-18:00 have 2/2 free)
+    const consensusB = computeConsensus(
+      eventBAfterConfirm.event,
+      eventBAfterConfirm.participants,
+      new Set(),
+      'en',
+      (k) => k
+    );
+    expect(consensusB.matches[0].freeCount).toBe(2);
+    expect(consensusB.matches[0].keys).not.toContain('2026-10-10|840');
+
+    // /api/calendar reflects Event A for Host & Member1, NOT Member2
+    const calAfterConfirm = await (
+      await calendarGet(
+        new Request('http://localhost:3000/api/calendar?month=2026-10', { headers: { cookie: hostCookie } })
+      )
+    ).json();
+    const calHost = calAfterConfirm.members.find((m: { id: string }) => m.id === 'dev-host-1');
+    const calM1 = calAfterConfirm.members.find((m: { id: string }) => m.id === 'dev-member-1');
+    const calM2 = calAfterConfirm.members.find((m: { id: string }) => m.id === 'dev-member-2');
+    expect(calHost.busyBlocks.some((b: { eventId?: string }) => b.eventId === eventAId)).toBe(true);
+    expect(calM1.busyBlocks.some((b: { eventId?: string }) => b.eventId === eventAId)).toBe(true);
+    expect(calM2.busyBlocks.some((b: { eventId?: string }) => b.eventId === eventAId)).toBe(false);
+
+    // 3. Privacy: an outsider not in dev-guild-1 viewing Event B sees label stripped & no eventId
+    await repo.upsertUser({
+      id: 'outsider-user-1',
+      username: 'outsider',
+      global_name: 'Outsider',
+      avatar_url: null,
+      guilds_json: JSON.stringify([{ id: 'guild-other', name: 'Other', icon: null, permissions: '0' }]),
+    });
+    const outsiderCookie = `${SESSION_COOKIE_NAME}=${createSessionCookieValue({
+      userId: 'outsider-user-1',
+      guilds: [{ id: 'guild-other', name: 'Other', icon: null, permissions: '0' }],
+    })}`;
+    const outsiderViewB = await (
+      await eventGet(
+        new Request(`http://localhost:3000/api/events/${eventBId}`, {
+          headers: { cookie: outsiderCookie },
+        }),
+        { params: Promise.resolve({ id: eventBId }) }
+      )
+    ).json();
+    const outsiderM1 = outsiderViewB.participants.find(
+      (p: { discordUserId: string }) => p.discordUserId === 'dev-member-1'
+    );
+    expect(outsiderM1.accountBusyBlocks).toHaveLength(1);
+    expect(outsiderM1.accountBusyBlocks[0].source).toBe('confirmedEvent');
+    expect(outsiderM1.accountBusyBlocks[0].label).toBe('');
+    expect(outsiderM1.accountBusyBlocks[0].eventId).toBeUndefined();
+
+    // 4. Removing Member1 from Event A immediately releases Member1's busy block while Host stays blocked
+    const removeM1Res = await participantDelete(
+      new Request(`http://localhost:3000/api/events/${eventAId}/participants/${m1InA}`, {
+        method: 'DELETE',
+        headers: { cookie: hostCookie },
+      }),
+      { params: Promise.resolve({ id: eventAId, pid: m1InA }) }
+    );
+    expect(removeM1Res.status).toBe(200);
+
+    const calAfterRemoveM1 = await (
+      await calendarGet(
+        new Request('http://localhost:3000/api/calendar?month=2026-10', { headers: { cookie: hostCookie } })
+      )
+    ).json();
+    expect(
+      calAfterRemoveM1.members
+        .find((m: { id: string }) => m.id === 'dev-member-1')
+        .busyBlocks.some((b: { eventId?: string }) => b.eventId === eventAId)
+    ).toBe(false);
+    expect(
+      calAfterRemoveM1.members
+        .find((m: { id: string }) => m.id === 'dev-host-1')
+        .busyBlocks.some((b: { eventId?: string }) => b.eventId === eventAId)
+    ).toBe(true);
+
+    // 5. Unlocking Event A immediately releases Host's busy block everywhere
+    const unlockRes = await unlockPost(
+      new Request(`http://localhost:3000/api/events/${eventAId}/unlock`, {
+        method: 'POST',
+        headers: { cookie: hostCookie },
+      }),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    expect(unlockRes.status).toBe(200);
+
+    const calAfterUnlock = await (
+      await calendarGet(
+        new Request('http://localhost:3000/api/calendar?month=2026-10', { headers: { cookie: hostCookie } })
+      )
+    ).json();
+    expect(
+      calAfterUnlock.members
+        .find((m: { id: string }) => m.id === 'dev-host-1')
+        .busyBlocks.some((b: { source?: string }) => b.source === 'confirmedEvent')
+    ).toBe(false);
+
+    // 6. Re-confirm Event A then delete/cancel Event A: busy block is immediately cleared from Event B & /api/calendar
+    const reconfirmRes = await confirmPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventAId}/confirm`,
+        'POST',
+        { keys: ['2026-10-10|840', '2026-10-10|870', '2026-10-10|900', '2026-10-10|930'] },
+        hostCookie
+      ),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    expect(reconfirmRes.status).toBe(200);
+
+    const calBeforeDelete = await (
+      await calendarGet(
+        new Request('http://localhost:3000/api/calendar?month=2026-10', { headers: { cookie: hostCookie } })
+      )
+    ).json();
+    expect(
+      calBeforeDelete.members
+        .find((m: { id: string }) => m.id === 'dev-host-1')
+        .busyBlocks.some((b: { eventId?: string }) => b.eventId === eventAId)
+    ).toBe(true);
+
+    const deleteARes = await eventDelete(
+      new Request(`http://localhost:3000/api/events/${eventAId}`, {
+        method: 'DELETE',
+        headers: { cookie: hostCookie },
+      }),
+      { params: Promise.resolve({ id: eventAId }) }
+    );
+    expect(deleteARes.status).toBe(200);
+
+    const eventBAfterDelete = await (
+      await eventGet(
+        new Request(`http://localhost:3000/api/events/${eventBId}`, { headers: { cookie: hostCookie } }),
+        { params: Promise.resolve({ id: eventBId }) }
+      )
+    ).json();
+    expect(
+      eventBAfterDelete.participants.find(
+        (p: { discordUserId: string }) => p.discordUserId === 'dev-host-1'
+      ).accountBusyBlocks
+    ).toHaveLength(0);
+
+    const calAfterDelete = await (
+      await calendarGet(
+        new Request('http://localhost:3000/api/calendar?month=2026-10', { headers: { cookie: hostCookie } })
+      )
+    ).json();
+    expect(
+      calAfterDelete.members
+        .find((m: { id: string }) => m.id === 'dev-host-1')
+        .busyBlocks.some((b: { eventId?: string }) => b.eventId === eventAId)
+    ).toBe(false);
   });
 });

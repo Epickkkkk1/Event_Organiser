@@ -494,6 +494,25 @@ const sqliteRepo: EventRepository = {
       .all(userId, userId, ...uniqueGuilds) as unknown as EventRow[];
     return toPlainAll(rows);
   },
+
+  async listConfirmedEventsForUserIds(userIds) {
+    const uniqueIds = [...new Set(userIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (uniqueIds.length === 0) return [];
+    const db = getDb();
+    const placeholders = uniqueIds.map(() => '?').join(',');
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT e.*
+         FROM events e
+         INNER JOIN participants p ON p.event_id = e.id
+         WHERE e.status = 'confirmed'
+           AND e.confirmed_json IS NOT NULL
+           AND p.discord_user_id IN (${placeholders})
+         ORDER BY e.updated_at DESC`
+      )
+      .all(...uniqueIds) as unknown as EventRow[];
+    return toPlainAll(rows);
+  },
 };
 
 export function getSqliteRepo(): EventRepository {

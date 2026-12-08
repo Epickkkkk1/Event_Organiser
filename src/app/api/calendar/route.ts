@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { PRESET_COLORS } from '@/lib/colors';
 import { getTodayDateStr } from '@/lib/dates';
 import {
+  getConfirmedEventBusyBlocksByUser,
   getRepo,
   resolveSessionGuilds,
   toUserBusyBlockDTO,
@@ -72,12 +73,26 @@ export async function GET(req: Request) {
       routinesByUser.get(r.user_id)!.push(r);
     }
 
+    const allManualBlocksByUser = new Map<string, UserBusyBlockRow[]>();
     const blocksByUser = new Map<string, UserBusyBlockRow[]>();
     for (const b of allBusyBlocks) {
+      if (!allManualBlocksByUser.has(b.user_id)) allManualBlocksByUser.set(b.user_id, []);
+      allManualBlocksByUser.get(b.user_id)!.push(b);
+
       if (b.date_end < monthStart || b.date_start > monthEnd) continue;
       if (!blocksByUser.has(b.user_id)) blocksByUser.set(b.user_id, []);
       blocksByUser.get(b.user_id)!.push(b);
     }
+
+    const confirmedBlocksByUser = await getConfirmedEventBusyBlocksByUser({
+      repo,
+      userIds,
+      rangeStart: monthStart,
+      rangeEnd: monthEnd,
+      viewerUserId: session.userId,
+      viewerGuildIds: guildIds,
+      manualBusyBlocksByUser: allManualBlocksByUser,
+    });
 
     const members: CommunityCalendarMemberDTO[] = userRows.map((u, idx) => {
       const isSelf = u.id === session.userId;
@@ -88,10 +103,12 @@ export async function GET(req: Request) {
           label: isSelf || r.is_public_label === 1 ? r.label : '',
         }));
 
-      const userBlocks = (blocksByUser.get(u.id) || []).map((b) => ({
+      const manualBlocks = (blocksByUser.get(u.id) || []).map((b) => ({
         ...toUserBusyBlockDTO(b),
         label: isSelf || b.is_public_label === 1 ? b.label : '',
+        source: 'manual' as const,
       }));
+      const confirmedBlocks = confirmedBlocksByUser.get(u.id) || [];
 
       return {
         id: u.id,
@@ -100,7 +117,7 @@ export async function GET(req: Request) {
         avatarUrl: u.avatar_url,
         color: u.default_color || PRESET_COLORS[idx % PRESET_COLORS.length],
         routines: userRoutines,
-        busyBlocks: userBlocks,
+        busyBlocks: [...manualBlocks, ...confirmedBlocks],
       };
     });
 

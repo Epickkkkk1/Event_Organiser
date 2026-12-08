@@ -27,6 +27,8 @@ export interface UserBusyBlockDTO {
   label: string;
   isPublicLabel: boolean;
   createdAt: number;
+  source?: 'manual' | 'confirmedEvent';
+  eventId?: string;
 }
 
 export interface ParticipantDTO {

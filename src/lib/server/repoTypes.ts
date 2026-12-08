@@ -180,4 +180,5 @@ export interface EventRepository {
   deleteUserBusyBlock(userId: string, blockId: string): Promise<void>;
   listUsersSharingGuilds(userId: string, guildIds: string[]): Promise<UserRow[]>;
   listEventsForUser(userId: string, guildIds: string[]): Promise<EventRow[]>;
+  listConfirmedEventsForUserIds(userIds: string[]): Promise<EventRow[]>;
 }

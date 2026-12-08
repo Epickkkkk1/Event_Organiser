@@ -59,6 +59,8 @@ interface MemberDayReason {
   text: string;
   isAllDay: boolean;
   blockId?: string;
+  source?: 'manual' | 'confirmedEvent';
+  eventId?: string;
 }
 
 function getMemberDayBusyReasons(
@@ -66,7 +68,8 @@ function getMemberDayBusyReasons(
   dateStr: string,
   busyLabel: string,
   recurringFallback: string,
-  allDayTag: string
+  allDayTag: string,
+  formatConfirmedLabel: (title: string) => string
 ): MemberDayReason[] {
   const reasons: MemberDayReason[] = [];
   const wd = getWeekdayMon0(dateStr);
@@ -77,8 +80,20 @@ function getMemberDayBusyReasons(
     const timeText = isAllDay
       ? allDayTag
       : `${formatMinutes(b.startMin!)}–${formatMinutes(b.endMin!)}`;
-    const title = b.label ? `${b.label} (${timeText})` : `${busyLabel} (${timeText})`;
-    reasons.push({ text: title, isAllDay, blockId: b.id });
+    if (b.source === 'confirmedEvent') {
+      const title = b.label
+        ? `${formatConfirmedLabel(b.label)} (${timeText})`
+        : `${busyLabel} (${timeText})`;
+      reasons.push({
+        text: title,
+        isAllDay,
+        source: 'confirmedEvent',
+        eventId: b.eventId,
+      });
+    } else {
+      const title = b.label ? `${b.label} (${timeText})` : `${busyLabel} (${timeText})`;
+      reasons.push({ text: title, isAllDay, blockId: b.id, source: 'manual' });
+    }
   }
 
   for (const r of member.routines) {
@@ -91,7 +106,7 @@ function getMemberDayBusyReasons(
   return reasons;
 }
 
-export function CommunityCalendar() {
+export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
   const { lang, t } = useAppPreferences();
   const today = getTodayDateStr();
   const [month, setMonth] = useState(() => today.slice(0, 7));
@@ -134,7 +149,7 @@ export function CommunityCalendar() {
 
   useEffect(() => {
     fetchCalendar(month);
-  }, [month, fetchCalendar]);
+  }, [month, refreshKey, fetchCalendar]);
 
   const members = data?.members || [];
   const viewerId = data?.viewerUserId || null;
@@ -164,13 +179,21 @@ export function CommunityCalendar() {
     const busyLbl = t('busyFallback');
     const recLbl = t('recurringBusyFallback');
     const allDayLbl = t('allDayBusyTag');
+    const formatConfirmedLabel = (title: string) => t('confirmedEventBusyPrefix', { title });
 
     for (const d of gridDates) {
       if (d < monthStart || d > monthEnd) continue;
       const busyMembers: Array<{ member: CommunityCalendarMemberDTO; reasons: MemberDayReason[] }> = [];
       const freeMembers: CommunityCalendarMemberDTO[] = [];
       for (const member of members) {
-        const reasons = getMemberDayBusyReasons(member, d, busyLbl, recLbl, allDayLbl);
+        const reasons = getMemberDayBusyReasons(
+          member,
+          d,
+          busyLbl,
+          recLbl,
+          allDayLbl,
+          formatConfirmedLabel
+        );
         if (reasons.length > 0) {
           busyMembers.push({ member, reasons });
         } else {
@@ -198,7 +221,7 @@ export function CommunityCalendar() {
   const viewerBlocksOnSelectedDate = useMemo(() => {
     if (!viewerMember) return [];
     return viewerMember.busyBlocks.filter(
-      (b) => activeDate >= b.dateStart && activeDate <= b.dateEnd
+      (b) => b.source !== 'confirmedEvent' && activeDate >= b.dateStart && activeDate <= b.dateEnd
     );
   }, [viewerMember, activeDate]);
 
@@ -726,24 +749,34 @@ export function CommunityCalendar() {
                           </span>
                         </div>
                         <div className="flex flex-wrap items-center gap-1 text-slate-600 dark:text-slate-300">
-                          {reasons.map((r, idx) => (
-                            <span
-                              key={`${member.id}-${idx}`}
-                              className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] dark:bg-[#1d2634]"
-                            >
-                              <span>{r.text}</span>
-                              {member.id === viewerId && r.blockId ? (
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteBlock(r.blockId!)}
-                                  aria-label={t('deleteBtn')}
-                                  className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
-                                >
-                                  <X className="h-3 w-3" aria-hidden="true" />
-                                </button>
-                              ) : null}
-                            </span>
-                          ))}
+                          {reasons.map((r, idx) =>
+                            r.source === 'confirmedEvent' && r.eventId ? (
+                              <Link
+                                key={`${member.id}-${idx}`}
+                                href={`/e/${r.eventId}`}
+                                className="inline-flex items-center gap-1 rounded bg-brand-50 px-1.5 py-0.5 text-[11px] font-medium text-brand-800 hover:bg-brand-100 dark:bg-teal-950/60 dark:text-teal-200 dark:hover:bg-teal-950 transition-colors"
+                              >
+                                <span>{r.text}</span>
+                              </Link>
+                            ) : (
+                              <span
+                                key={`${member.id}-${idx}`}
+                                className="inline-flex items-center gap-1 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] dark:bg-[#1d2634]"
+                              >
+                                <span>{r.text}</span>
+                                {member.id === viewerId && r.blockId ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteBlock(r.blockId!)}
+                                    aria-label={t('deleteBtn')}
+                                    className="text-slate-400 hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                                  >
+                                    <X className="h-3 w-3" aria-hidden="true" />
+                                  </button>
+                                ) : null}
+                              </span>
+                            )
+                          )}
                         </div>
                       </div>
                     ))}

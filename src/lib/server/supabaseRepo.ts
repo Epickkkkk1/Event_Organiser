@@ -561,6 +561,34 @@ const supabaseRepo: EventRepository = {
 
     return Array.from(byId.values()).sort((a, b) => b.updated_at - a.updated_at);
   },
+
+  async listConfirmedEventsForUserIds(userIds) {
+    const uniqueIds = [...new Set(userIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (uniqueIds.length === 0) return [];
+    const sb = getAdminClient();
+
+    const { data: partRows, error: partErr } = await sb
+      .from('participants')
+      .select('event_id')
+      .in('discord_user_id', uniqueIds);
+    if (partErr) throw new Error(`Supabase listConfirmedEventsForUserIds participants failed: ${partErr.message}`);
+
+    const eventIds = [
+      ...new Set((partRows || []).map((r) => r.event_id as string).filter(Boolean)),
+    ];
+    if (eventIds.length === 0) return [];
+
+    const { data, error } = await sb
+      .from('events')
+      .select('*')
+      .in('id', eventIds)
+      .eq('status', 'confirmed')
+      .not('confirmed_json', 'is', null)
+      .order('updated_at', { ascending: false });
+    if (error) throw new Error(`Supabase listConfirmedEventsForUserIds events failed: ${error.message}`);
+
+    return (data || []).map((raw) => normalizeEventRow(raw as Record<string, unknown>));
+  },
 };
 
 export function getSupabaseRepo(): EventRepository {
