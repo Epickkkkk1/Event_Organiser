@@ -15,6 +15,7 @@ import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
+import { CommunityCalendar } from '@/components/CommunityCalendar';
 import { SignInGate } from '@/components/SignInGate';
 import {
   Alert,
@@ -54,6 +55,7 @@ export default function EventsDashboardPage() {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
   const [deleteError, setDeleteError] = useState(false);
+  const [calendarRefreshKey, setCalendarRefreshKey] = useState(0);
 
   const fetchEvents = useCallback(async () => {
     if (!user) {
@@ -123,6 +125,7 @@ export default function EventsDashboardPage() {
       }
       setEvents((prev) => prev.filter((item) => item.id !== eventId));
       setConfirmDeleteId(null);
+      setCalendarRefreshKey((k) => k + 1);
     } catch {
       setDeleteError(true);
     } finally {
@@ -171,6 +174,8 @@ export default function EventsDashboardPage() {
         <SignInGate />
       ) : (
         <>
+          <CommunityCalendar refreshKey={calendarRefreshKey} />
+
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div
               role="tablist"
@@ -212,7 +217,10 @@ export default function EventsDashboardPage() {
             <Button
               variant="ghost"
               size="sm"
-              onClick={fetchEvents}
+              onClick={() => {
+                fetchEvents();
+                setCalendarRefreshKey((k) => k + 1);
+              }}
               disabled={loadingEvents}
             >
               <RefreshCw

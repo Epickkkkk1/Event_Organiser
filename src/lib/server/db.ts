@@ -33,6 +33,20 @@ CREATE TABLE IF NOT EXISTS user_routines (
 
 CREATE INDEX IF NOT EXISTS idx_user_routines_user ON user_routines(user_id);
 
+CREATE TABLE IF NOT EXISTS user_busy_blocks (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  date_start TEXT NOT NULL,
+  date_end TEXT NOT NULL,
+  start_min INTEGER,
+  end_min INTEGER,
+  label TEXT NOT NULL DEFAULT '',
+  is_public_label INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_busy_blocks_user ON user_busy_blocks(user_id);
+
 CREATE TABLE IF NOT EXISTS events (
   id TEXT PRIMARY KEY,
   host_token_hash TEXT NOT NULL,

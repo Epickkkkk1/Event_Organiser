@@ -1,5 +1,14 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { EventRepository, EventRow, ParticipantRow, RuleRow, UserRoutineRow, UserRow } from './repoTypes';
+import { parseUserGuildsJson } from './auth';
+import type {
+  EventRepository,
+  EventRow,
+  ParticipantRow,
+  RuleRow,
+  UserBusyBlockRow,
+  UserRoutineRow,
+  UserRow,
+} from './repoTypes';
 
 declare global {
   var __supabaseAdmin: SupabaseClient | undefined;
@@ -94,6 +103,16 @@ function normalizeUserRoutineRow(row: Record<string, unknown>): UserRoutineRow {
     end_min: Number(row.end_min),
     is_public_label: Number(row.is_public_label),
     enabled: Number(row.enabled),
+    created_at: Number(row.created_at),
+  };
+}
+
+function normalizeUserBusyBlockRow(row: Record<string, unknown>): UserBusyBlockRow {
+  return {
+    ...(row as unknown as UserBusyBlockRow),
+    start_min: row.start_min !== null && row.start_min !== undefined ? Number(row.start_min) : null,
+    end_min: row.end_min !== null && row.end_min !== undefined ? Number(row.end_min) : null,
+    is_public_label: Number(row.is_public_label ?? 0),
     created_at: Number(row.created_at),
   };
 }
@@ -403,6 +422,18 @@ const supabaseRepo: EventRepository = {
     return (data || []).map((r) => normalizeUserRoutineRow(r as Record<string, unknown>));
   },
 
+  async getUserRoutinesByUserIds(userIds) {
+    if (userIds.length === 0) return [];
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('user_routines')
+      .select('*')
+      .in('user_id', userIds)
+      .order('created_at', { ascending: true });
+    if (error) throw new Error(`Supabase getUserRoutinesByUserIds failed: ${error.message}`);
+    return (data || []).map((r) => normalizeUserRoutineRow(r as Record<string, unknown>));
+  },
+
   async replaceUserRoutines(userId, routines) {
     const sb = getAdminClient();
     const { error: delErr } = await sb.from('user_routines').delete().eq('user_id', userId);
@@ -415,6 +446,82 @@ const supabaseRepo: EventRepository = {
     }
 
     return supabaseRepo.getUserRoutines(userId);
+  },
+
+  async getUserBusyBlocks(userId) {
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('user_busy_blocks')
+      .select('*')
+      .eq('user_id', userId)
+      .order('date_start', { ascending: true })
+      .order('created_at', { ascending: true });
+    if (error) {
+      if (/user_busy_blocks/i.test(error.message)) {
+        console.warn('Supabase user_busy_blocks table missing; run supabase/schema.sql');
+        return [];
+      }
+      throw new Error(`Supabase getUserBusyBlocks failed: ${error.message}`);
+    }
+    return (data || []).map((r) => normalizeUserBusyBlockRow(r as Record<string, unknown>));
+  },
+
+  async getUserBusyBlocksByUserIds(userIds) {
+    if (userIds.length === 0) return [];
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('user_busy_blocks')
+      .select('*')
+      .in('user_id', userIds)
+      .order('date_start', { ascending: true })
+      .order('created_at', { ascending: true });
+    if (error) {
+      if (/user_busy_blocks/i.test(error.message)) {
+        console.warn('Supabase user_busy_blocks table missing; run supabase/schema.sql');
+        return [];
+      }
+      throw new Error(`Supabase getUserBusyBlocksByUserIds failed: ${error.message}`);
+    }
+    return (data || []).map((r) => normalizeUserBusyBlockRow(r as Record<string, unknown>));
+  },
+
+  async insertUserBusyBlock(row) {
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('user_busy_blocks')
+      .insert(row)
+      .select('*')
+      .single();
+    if (error) throw new Error(`Supabase insertUserBusyBlock failed: ${error.message}`);
+    return normalizeUserBusyBlockRow(data as Record<string, unknown>);
+  },
+
+  async deleteUserBusyBlock(userId, blockId) {
+    const sb = getAdminClient();
+    const { error } = await sb
+      .from('user_busy_blocks')
+      .delete()
+      .eq('id', blockId)
+      .eq('user_id', userId);
+    if (error) throw new Error(`Supabase deleteUserBusyBlock failed: ${error.message}`);
+  },
+
+  async listUsersSharingGuilds(userId, guildIds) {
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('users')
+      .select('*')
+      .order('updated_at', { ascending: false });
+    if (error) throw new Error(`Supabase listUsersSharingGuilds failed: ${error.message}`);
+    const rows = (data || []).map((r) => normalizeUserRow(r as Record<string, unknown>));
+    const uniqueGuilds = [...new Set(guildIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (uniqueGuilds.length === 0) return rows;
+    const guildSet = new Set(uniqueGuilds);
+    return rows.filter(
+      (row) =>
+        row.id === userId ||
+        parseUserGuildsJson(row.guilds_json).some((g) => guildSet.has(g.id))
+    );
   },
 
   async listEventsForUser(userId, guildIds) {
@@ -453,6 +560,34 @@ const supabaseRepo: EventRepository = {
     }
 
     return Array.from(byId.values()).sort((a, b) => b.updated_at - a.updated_at);
+  },
+
+  async listConfirmedEventsForUserIds(userIds) {
+    const uniqueIds = [...new Set(userIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (uniqueIds.length === 0) return [];
+    const sb = getAdminClient();
+
+    const { data: partRows, error: partErr } = await sb
+      .from('participants')
+      .select('event_id')
+      .in('discord_user_id', uniqueIds);
+    if (partErr) throw new Error(`Supabase listConfirmedEventsForUserIds participants failed: ${partErr.message}`);
+
+    const eventIds = [
+      ...new Set((partRows || []).map((r) => r.event_id as string).filter(Boolean)),
+    ];
+    if (eventIds.length === 0) return [];
+
+    const { data, error } = await sb
+      .from('events')
+      .select('*')
+      .in('id', eventIds)
+      .eq('status', 'confirmed')
+      .not('confirmed_json', 'is', null)
+      .order('updated_at', { ascending: false });
+    if (error) throw new Error(`Supabase listConfirmedEventsForUserIds events failed: ${error.message}`);
+
+    return (data || []).map((raw) => normalizeEventRow(raw as Record<string, unknown>));
   },
 };
 

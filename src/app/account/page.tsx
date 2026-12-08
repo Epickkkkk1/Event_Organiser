@@ -12,6 +12,8 @@ import {
 import { useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { AccountBusyBlocksPanel } from '@/components/AccountBusyBlocksPanel';
+import { AccountRoutinesPanel } from '@/components/AccountRoutinesPanel';
 import { useAuth, type DevPersona } from '@/components/AuthProvider';
 import { ColorPicker } from '@/components/ColorPicker';
 import { SignInGate } from '@/components/SignInGate';
@@ -273,6 +275,13 @@ function AccountContent() {
           </Panel>
         ) : null}
       </div>
+
+      {user ? (
+        <>
+          <AccountBusyBlocksPanel />
+          <AccountRoutinesPanel />
+        </>
+      ) : null}
 
       {user ? (
         <Panel

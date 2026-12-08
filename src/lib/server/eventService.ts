@@ -12,6 +12,7 @@ import type {
   ParticipantDTO,
   ParticipantStatus,
   RecurringRule,
+  UserBusyBlockDTO,
   UserDTO,
   UserRoutineDTO,
   ViewMode,
@@ -32,6 +33,7 @@ import type {
   EventRow,
   ParticipantRow,
   RuleRow,
+  UserBusyBlockRow,
   UserRoutineRow,
   UserRow,
 } from './repoTypes';
@@ -102,6 +104,20 @@ export function toUserRoutineDTO(row: UserRoutineRow): UserRoutineDTO {
     endMin: row.end_min,
     isPublicLabel: row.is_public_label === 1,
     enabled: row.enabled === 1,
+    createdAt: row.created_at,
+  };
+}
+
+export function toUserBusyBlockDTO(row: UserBusyBlockRow): UserBusyBlockDTO {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    dateStart: row.date_start,
+    dateEnd: row.date_end,
+    startMin: row.start_min,
+    endMin: row.end_min,
+    label: row.label,
+    isPublicLabel: row.is_public_label === 1,
     createdAt: row.created_at,
   };
 }
@@ -428,10 +444,156 @@ export async function createEvent(
   };
 }
 
+export async function getConfirmedEventBusyBlocksByUser(params: {
+  repo?: EventRepository;
+  userIds: string[];
+  rangeStart: string;
+  rangeEnd: string;
+  excludeEventId?: string;
+  viewerUserId: string | null;
+  viewerGuildIds: string[];
+  manualBusyBlocksByUser?: Map<string, UserBusyBlockRow[]>;
+}): Promise<Map<string, UserBusyBlockDTO[]>> {
+  const result = new Map<string, UserBusyBlockDTO[]>();
+  const uniqueUserIds = [
+    ...new Set(params.userIds.filter((uid): uid is string => typeof uid === 'string' && uid.length > 0)),
+  ];
+  if (uniqueUserIds.length === 0) return result;
+
+  const repo = params.repo ?? (await getRepo());
+  const confirmedEvents = await repo.listConfirmedEventsForUserIds(uniqueUserIds);
+
+  const overlapping: Array<{ ev: EventRow; confirmed: ConfirmedWindow }> = [];
+  for (const ev of confirmedEvents) {
+    if (params.excludeEventId && ev.id === params.excludeEventId) continue;
+    const confirmed = safeParseJson<ConfirmedWindow | null>(ev.confirmed_json, null);
+    if (
+      !confirmed ||
+      !confirmed.dateStart ||
+      !confirmed.dateEnd ||
+      !Array.isArray(confirmed.keys) ||
+      confirmed.keys.length === 0
+    ) {
+      continue;
+    }
+    if (confirmed.dateEnd < params.rangeStart || confirmed.dateStart > params.rangeEnd) {
+      continue;
+    }
+    overlapping.push({ ev, confirmed });
+  }
+
+  if (overlapping.length === 0) return result;
+
+  let manualBlocksMap = params.manualBusyBlocksByUser;
+  if (!manualBlocksMap) {
+    manualBlocksMap = new Map<string, UserBusyBlockRow[]>();
+    const allManualRows = await repo.getUserBusyBlocksByUserIds(uniqueUserIds);
+    for (const row of allManualRows) {
+      if (!manualBlocksMap.has(row.user_id)) {
+        manualBlocksMap.set(row.user_id, []);
+      }
+      manualBlocksMap.get(row.user_id)!.push(row);
+    }
+  }
+
+  const userIdSet = new Set(uniqueUserIds);
+  const viewerGuildSet = new Set(params.viewerGuildIds);
+
+  const eventParticipantsAndRules = await Promise.all(
+    overlapping.map(async ({ ev, confirmed }) => {
+      const pRows = await repo.getParticipantsByEventId(ev.id);
+      const rRows = await repo.getRulesByParticipantIds(pRows.map((p) => p.id));
+      return { ev, confirmed, pRows, rRows };
+    })
+  );
+
+  for (const { ev, confirmed, pRows, rRows } of eventParticipantsAndRules) {
+    const rulesByParticipant = new Map<string, RuleRow[]>();
+    for (const r of rRows) {
+      if (!rulesByParticipant.has(r.participant_id)) {
+        rulesByParticipant.set(r.participant_id, []);
+      }
+      rulesByParticipant.get(r.participant_id)!.push(r);
+    }
+
+    for (const p of pRows) {
+      if (!p.discord_user_id || !userIdSet.has(p.discord_user_id)) continue;
+      if (p.status !== 'responded' && p.id !== ev.host_participant_id) continue;
+
+      const recurringRules: RecurringRule[] = (rulesByParticipant.get(p.id) || [])
+        .filter((r) => r.enabled === 1)
+        .map((r) => ({
+          id: r.id,
+          label: r.label,
+          days: safeParseJson<number[]>(r.days_json, []),
+          startMin: r.start_min,
+          endMin: r.end_min,
+          isPublicLabel: r.is_public_label === 1,
+          enabled: true,
+          exceptions: safeParseJson<string[]>(r.exceptions_json, []),
+        }));
+
+      const manualAccountBlocks: UserBusyBlockDTO[] = (manualBlocksMap.get(p.discord_user_id) || []).map((b) => ({
+        ...toUserBusyBlockDTO(b),
+        source: 'manual' as const,
+      }));
+
+      const tempParticipant: ParticipantDTO = {
+        id: p.id,
+        eventId: p.event_id,
+        name: p.name,
+        color: p.color,
+        status: p.status,
+        requiredByHost: p.required_by_host === 1,
+        hasPin: !!p.pin_hash,
+        manualBusy: safeParseJson<string[]>(p.manual_busy_json, []),
+        recurringRules,
+        accountBusyBlocks: manualAccountBlocks,
+        discordUserId: p.discord_user_id,
+        avatarUrl: p.avatar_url,
+        createdAt: p.created_at,
+      };
+
+      const hasConflict = confirmed.keys.some(
+        (k) => getParticipantCellInfo(ev.mode, tempParticipant, k, p.id, 'Busy', 'Recurring').isBusy
+      );
+      if (hasConflict) continue;
+
+      const canSeeTitle =
+        ev.restrict_to_guild !== 1 ||
+        !ev.discord_guild_id ||
+        p.discord_user_id === params.viewerUserId ||
+        viewerGuildSet.has(ev.discord_guild_id);
+
+      const block: UserBusyBlockDTO = {
+        id: `event-${ev.id}`,
+        userId: p.discord_user_id,
+        dateStart: confirmed.dateStart,
+        dateEnd: confirmed.dateEnd,
+        startMin: confirmed.startMin,
+        endMin: confirmed.endMin,
+        label: canSeeTitle ? ev.title : '',
+        isPublicLabel: canSeeTitle,
+        createdAt: ev.updated_at,
+        source: 'confirmedEvent',
+        eventId: canSeeTitle ? ev.id : undefined,
+      };
+
+      if (!result.has(p.discord_user_id)) {
+        result.set(p.discord_user_id, []);
+      }
+      result.get(p.discord_user_id)!.push(block);
+    }
+  }
+
+  return result;
+}
+
 async function buildSanitizedEvent(
   repo: EventRepository,
   rawEvent: EventRow,
-  auth: ViewerAuth
+  auth: ViewerAuth,
+  resolvedGuilds?: DiscordGuildSummary[]
 ): Promise<EventResponseDTO> {
   const participantRows = await repo.getParticipantsByEventId(rawEvent.id);
 
@@ -471,11 +633,46 @@ async function buildSanitizedEvent(
     rulesByParticipant.get(r.participant_id)!.push(r);
   }
 
+  const discordUserIds = [
+    ...new Set(participantRows.map((p) => p.discord_user_id).filter((uid): uid is string => Boolean(uid))),
+  ];
+  const allManualBusyBlocksByUser = new Map<string, UserBusyBlockRow[]>();
+  const busyBlocksByUser = new Map<string, UserBusyBlockRow[]>();
+  const busyBlockRows = await repo.getUserBusyBlocksByUserIds(discordUserIds);
+  for (const b of busyBlockRows) {
+    if (!allManualBusyBlocksByUser.has(b.user_id)) {
+      allManualBusyBlocksByUser.set(b.user_id, []);
+    }
+    allManualBusyBlocksByUser.get(b.user_id)!.push(b);
+
+    if (b.date_end < rawEvent.search_start || b.date_start > rawEvent.search_end) continue;
+    if (!busyBlocksByUser.has(b.user_id)) {
+      busyBlocksByUser.set(b.user_id, []);
+    }
+    busyBlocksByUser.get(b.user_id)!.push(b);
+  }
+
+  const viewerGuildIds = auth.session
+    ? (resolvedGuilds ?? (await resolveSessionGuilds(auth.session))).map((g) => g.id)
+    : [];
+  const confirmedBlocksByUser = await getConfirmedEventBusyBlocksByUser({
+    repo,
+    userIds: discordUserIds,
+    rangeStart: rawEvent.search_start,
+    rangeEnd: rawEvent.search_end,
+    excludeEventId: rawEvent.id,
+    viewerUserId: auth.session?.userId ?? null,
+    viewerGuildIds,
+    manualBusyBlocksByUser: allManualBusyBlocksByUser,
+  });
+
   const event = toEventDTO(rawEvent, hostParticipant ? hostParticipant.name : 'Host');
 
   const participants: ParticipantDTO[] = participantRows.map((p) => {
     const isOwner = viewerParticipantId !== null && p.id === viewerParticipantId;
     const rawRules = rulesByParticipant.get(p.id) || [];
+    const rawBusyBlocks = p.discord_user_id ? busyBlocksByUser.get(p.discord_user_id) || [] : [];
+    const confirmedBlocks = p.discord_user_id ? confirmedBlocksByUser.get(p.discord_user_id) || [] : [];
 
     const recurringRules: RecurringRule[] = rawRules
       .filter((r) => isOwner || r.enabled === 1)
@@ -490,6 +687,15 @@ async function buildSanitizedEvent(
         exceptions: safeParseJson<string[]>(r.exceptions_json, []),
       }));
 
+    const accountBusyBlocks: UserBusyBlockDTO[] = [
+      ...rawBusyBlocks.map((b) => ({
+        ...toUserBusyBlockDTO(b),
+        label: isOwner || b.is_public_label === 1 ? b.label : '',
+        source: 'manual' as const,
+      })),
+      ...confirmedBlocks,
+    ];
+
     return {
       id: p.id,
       eventId: p.event_id,
@@ -500,6 +706,7 @@ async function buildSanitizedEvent(
       hasPin: !!p.pin_hash,
       manualBusy: safeParseJson<string[]>(p.manual_busy_json, []),
       recurringRules,
+      accountBusyBlocks,
       discordUserId: p.discord_user_id ?? null,
       avatarUrl: p.avatar_url ?? null,
       createdAt: p.created_at,
@@ -537,7 +744,7 @@ export async function getAuthorizedEvent(eventId: string, auth: ViewerAuth): Pro
   }
   const resolvedGuilds = await resolveSessionGuilds(auth.session);
   assertGuildAccess(rawEvent, auth.session, resolvedGuilds);
-  return buildSanitizedEvent(repo, rawEvent, auth);
+  return buildSanitizedEvent(repo, rawEvent, auth, resolvedGuilds);
 }
 
 export async function updateEvent(
@@ -725,7 +932,25 @@ export async function unlockEvent(
     throw new ServiceError(403, 'FORBIDDEN_HOST');
   }
 
-  await repo.updateEventConfirmed(eventId, 'polling', null, Date.now());
+  const now = Date.now();
+  await repo.updateEventConfirmed(eventId, 'polling', null, now);
+
+  if (rawEvent.discord_guild_id && rawEvent.discord_scheduled_event_id && isDiscordBotConfigured()) {
+    try {
+      await deleteScheduledEvent(rawEvent.discord_guild_id, rawEvent.discord_scheduled_event_id);
+    } catch (err) {
+      console.warn('Best-effort Discord scheduled event deletion on unlock failed:', err);
+    }
+    await repo.updateEventDiscordMeta(
+      eventId,
+      {
+        discord_scheduled_event_id: null,
+        discord_event_url: null,
+      },
+      now
+    );
+  }
+
   await repo.notifyEventUpdated(eventId);
   return (await getSanitizedEvent(eventId, viewerAuth))!;
 }

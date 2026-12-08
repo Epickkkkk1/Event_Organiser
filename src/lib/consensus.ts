@@ -16,6 +16,7 @@ import type {
   Lang,
   ParticipantDTO,
   RecurringRule,
+  UserBusyBlockDTO,
 } from './types';
 
 export interface CellParticipantInfo {
@@ -48,6 +49,19 @@ export function ruleCoversCell(mode: EventMode, rule: RecurringRule, dateStr: st
   return minute >= rule.startMin && minute < rule.endMin;
 }
 
+export function busyBlockCoversCell(
+  mode: EventMode,
+  block: UserBusyBlockDTO,
+  dateStr: string,
+  minute: number | null
+): boolean {
+  if (dateStr < block.dateStart || dateStr > block.dateEnd) return false;
+  if (mode === 'dateOnly') return true;
+  if (block.startMin === null || block.endMin === null) return true;
+  if (minute === null) return false;
+  return minute >= block.startMin && minute < block.endMin;
+}
+
 export function getParticipantCellInfo(
   mode: EventMode,
   p: ParticipantDTO,
@@ -60,6 +74,7 @@ export function getParticipantCellInfo(
   const isManual = p.manualBusy.includes(key);
   let activeRule: RecurringRule | null = null;
   let exceptedRule: RecurringRule | null = null;
+  let isAccountBusy = false;
   const reasons: string[] = [];
 
   if (isManual) reasons.push(busyLabel);
@@ -76,7 +91,22 @@ export function getParticipantCellInfo(
     }
   }
 
-  const isBusy = isManual || activeRule !== null;
+  for (const block of p.accountBusyBlocks || []) {
+    if (busyBlockCoversCell(mode, block, dateStr, minute)) {
+      isAccountBusy = true;
+      const visibleLabel =
+        p.id === viewerId || block.isPublicLabel
+          ? block.label && block.label.trim()
+            ? block.label.trim()
+            : busyLabel
+          : busyLabel;
+      if (!reasons.includes(visibleLabel)) {
+        reasons.push(visibleLabel);
+      }
+    }
+  }
+
+  const isBusy = isManual || activeRule !== null || isAccountBusy;
   return { isBusy, isManual, activeRule, exceptedRule, reasons };
 }
 
