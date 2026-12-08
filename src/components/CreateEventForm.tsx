@@ -1,21 +1,27 @@
 'use client';
 
-import { CalendarDays, Clock, Plus } from 'lucide-react';
+import { CalendarDays, Clock, Lock, Plus, Server } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { useAuth } from '@/components/AuthProvider';
 import { ColorPicker } from './ColorPicker';
 import { DatePicker, DateTimePicker } from './DatePicker';
-import { Alert, Button, PageHeader, Panel, cx } from '@/components/ui';
+import { SignInGate } from '@/components/SignInGate';
+import { UserAvatar } from '@/components/UserAvatar';
+import {
+  Alert,
+  Badge,
+  Button,
+  Card,
+  PageHeader,
+  Panel,
+  Skeleton,
+  cx,
+} from '@/components/ui';
 import { PRESET_COLORS } from '@/lib/colors';
 import { validateEventDatesAndDuration } from '@/lib/consensus';
 import { addDays, diffDays, formatMinutes, getTodayDateStr } from '@/lib/dates';
-import {
-  loadStoredProfile,
-  recordRecentEvent,
-  saveEventCreds,
-  saveStoredProfile,
-} from '@/lib/localProfile';
 import type { DurationMode, EventMode } from '@/lib/types';
 
 const INPUT_CLASS =
@@ -26,13 +32,16 @@ const LABEL_CLASS =
 
 export function CreateEventForm() {
   const router = useRouter();
-  const { lang, theme, t } = useAppPreferences();
+  const { lang, t } = useAppPreferences();
+  const { user, guilds, loading: authLoading } = useAuth();
 
   const today = getTodayDateStr();
   const [mode, setMode] = useState<EventMode>('timeSlot');
   const [title, setTitle] = useState('');
-  const [hostName, setHostName] = useState('');
   const [hostColor, setHostColor] = useState<string>(PRESET_COLORS[0]);
+  const [colorInitialized, setColorInitialized] = useState(false);
+  const [discordGuildId, setDiscordGuildId] = useState('');
+  const [restrictToGuild, setRestrictToGuild] = useState(false);
   const [location, setLocation] = useState('');
   const [description, setDescription] = useState('');
   const [searchStart, setSearchStart] = useState(() => addDays(today, 3));
@@ -40,16 +49,17 @@ export function CreateEventForm() {
   const [dayStartMin, setDayStartMin] = useState(540);
   const [dayEndMin, setDayEndMin] = useState(1320);
   const [durationMode, setDurationMode] = useState<DurationMode>('fixed');
-  const [durationValue, setDurationValue] = useState(4); // 2h in timeSlot, 3d in dateOnly
+  const [durationValue, setDurationValue] = useState(4);
   const [deadline, setDeadline] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
-    const profile = loadStoredProfile();
-    if (profile.name) setHostName(profile.name);
-    if (profile.color) setHostColor(profile.color);
-  }, []);
+    if (user?.defaultColor && !colorInitialized) {
+      setHostColor(user.defaultColor);
+      setColorInitialized(true);
+    }
+  }, [user?.defaultColor, colorInitialized]);
 
   const handleModeChange = (nextMode: EventMode) => {
     setMode(nextMode);
@@ -88,8 +98,12 @@ export function CreateEventForm() {
     }
   };
 
+  const selectedGuild = guilds.find((g) => g.id === discordGuildId) || null;
+  const hostDisplayName = user?.globalName || user?.username || '';
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user) return;
     setErrorMsg('');
 
     const validation = validateEventDatesAndDuration({
@@ -121,9 +135,10 @@ export function CreateEventForm() {
       const res = await fetch('/api/events', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({
           title,
-          hostName,
+          hostName: hostDisplayName,
           hostColor,
           mode,
           searchStart,
@@ -135,6 +150,9 @@ export function CreateEventForm() {
           location,
           description,
           deadline: deadline || null,
+          discordGuildId: selectedGuild ? selectedGuild.id : null,
+          discordGuildName: selectedGuild ? selectedGuild.name : null,
+          restrictToGuild: selectedGuild ? restrictToGuild : false,
         }),
       });
       const data = await res.json();
@@ -143,22 +161,6 @@ export function CreateEventForm() {
         setSubmitting(false);
         return;
       }
-
-      saveStoredProfile({ name: hostName.trim(), color: hostColor, lang, theme });
-      saveEventCreds(data.eventId, {
-        hostToken: data.hostToken,
-        participantId: data.participantId,
-        participantToken: data.participantToken,
-      });
-      recordRecentEvent({
-        id: data.eventId,
-        title: title.trim(),
-        mode,
-        searchStart,
-        searchEnd,
-        status: 'polling',
-        visitedAt: Date.now(),
-      });
 
       router.push(`/e/${data.eventId}`);
     } catch {
@@ -172,6 +174,36 @@ export function CreateEventForm() {
     for (let m = start; m <= end; m += 30) out.push(m);
     return out;
   };
+
+  if (authLoading) {
+    return (
+      <div>
+        <PageHeader
+          back={{ href: '/', label: t('backToEvents') }}
+          title={t('createEventTitle')}
+          subtitle={t('createEventDesc')}
+        />
+        <Panel bodyClassName="space-y-4">
+          <Skeleton className="h-10 w-1/2" />
+          <Skeleton className="h-24 w-full" />
+          <Skeleton className="h-12 w-full" />
+        </Panel>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return (
+      <div>
+        <PageHeader
+          back={{ href: '/', label: t('backToEvents') }}
+          title={t('createEventTitle')}
+          subtitle={t('createEventDesc')}
+        />
+        <SignInGate nextPath="/new" />
+      </div>
+    );
+  }
 
   return (
     <div>
@@ -259,22 +291,81 @@ export function CreateEventForm() {
                 />
               </label>
 
-              <label className="block space-y-1.5">
+              <div className="space-y-1.5">
                 <span className={LABEL_CLASS}>{t('hostNameLabel')}</span>
-                <input
-                  type="text"
-                  required
-                  value={hostName}
-                  onChange={(e) => setHostName(e.target.value)}
-                  placeholder={t('hostNamePlaceholder')}
-                  className={INPUT_CLASS}
-                />
-              </label>
+                <Card
+                  padding="none"
+                  className="flex min-h-[42px] items-center justify-between gap-2.5 bg-slate-50/80 px-3 py-1.5 dark:bg-[#131922]"
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <UserAvatar
+                      avatarUrl={user.avatarUrl}
+                      name={hostDisplayName}
+                      color={hostColor}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {hostDisplayName}
+                      </div>
+                      <div className="truncate text-[11px] text-slate-500 dark:text-slate-400">
+                        @{user.username}
+                      </div>
+                    </div>
+                  </div>
+                  <Badge tone="brand">{t('hostTag')}</Badge>
+                </Card>
+              </div>
             </div>
 
             <div className="space-y-2">
               <span className={LABEL_CLASS}>{t('chooseColorLabel')}</span>
               <ColorPicker value={hostColor} onChange={setHostColor} />
+            </div>
+
+            <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 dark:border-[#242e3d] dark:bg-[#131922]">
+              <label className="block space-y-1.5">
+                <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  <Server className="h-3.5 w-3.5 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                  <span>{t('discordGuildLabel')}</span>
+                </span>
+                <select
+                  value={discordGuildId}
+                  onChange={(e) => {
+                    const nextId = e.target.value;
+                    setDiscordGuildId(nextId);
+                    if (!nextId) setRestrictToGuild(false);
+                  }}
+                  className={INPUT_CLASS}
+                >
+                  <option value="">{t('discordGuildNone')}</option>
+                  {guilds.map((g) => (
+                    <option key={g.id} value={g.id}>
+                      {g.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {selectedGuild ? (
+                <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={restrictToGuild}
+                    onChange={(e) => setRestrictToGuild(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded accent-brand-700 dark:accent-teal-500 cursor-pointer"
+                  />
+                  <div className="space-y-0.5">
+                    <span className="inline-flex items-center gap-1 font-semibold text-slate-900 dark:text-slate-100">
+                      <Lock className="h-3 w-3 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                      <span>{t('restrictToGuildLabel')}</span>
+                    </span>
+                    <p className="text-slate-500 dark:text-slate-400">
+                      {t('restrictToGuildHint')}
+                    </p>
+                  </div>
+                </label>
+              ) : null}
             </div>
 
             <label className="block space-y-1.5">

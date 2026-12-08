@@ -1,5 +1,5 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { EventRepository, EventRow, ParticipantRow, RuleRow } from './repoTypes';
+import type { EventRepository, EventRow, ParticipantRow, RuleRow, UserRoutineRow, UserRow } from './repoTypes';
 
 declare global {
   var __supabaseAdmin: SupabaseClient | undefined;
@@ -30,6 +30,10 @@ function getAdminClient(): SupabaseClient {
 function normalizeEventRow(row: Record<string, unknown>): EventRow {
   return {
     ...(row as unknown as EventRow),
+    host_user_id: (row.host_user_id as string | null) ?? null,
+    discord_guild_id: (row.discord_guild_id as string | null) ?? null,
+    discord_guild_name: (row.discord_guild_name as string | null) ?? null,
+    restrict_to_guild: Number(row.restrict_to_guild ?? 0),
     day_start_min: Number(row.day_start_min),
     day_end_min: Number(row.day_end_min),
     duration_value: Number(row.duration_value),
@@ -42,6 +46,8 @@ function normalizeParticipantRow(row: Record<string, unknown>): ParticipantRow {
   return {
     ...(row as unknown as ParticipantRow),
     required_by_host: Number(row.required_by_host),
+    discord_user_id: (row.discord_user_id as string | null) ?? null,
+    avatar_url: (row.avatar_url as string | null) ?? null,
     created_at: Number(row.created_at),
   };
 }
@@ -49,6 +55,28 @@ function normalizeParticipantRow(row: Record<string, unknown>): ParticipantRow {
 function normalizeRuleRow(row: Record<string, unknown>): RuleRow {
   return {
     ...(row as unknown as RuleRow),
+    start_min: Number(row.start_min),
+    end_min: Number(row.end_min),
+    is_public_label: Number(row.is_public_label),
+    enabled: Number(row.enabled),
+    created_at: Number(row.created_at),
+  };
+}
+
+function normalizeUserRow(row: Record<string, unknown>): UserRow {
+  return {
+    ...(row as unknown as UserRow),
+    global_name: (row.global_name as string | null) ?? null,
+    avatar_url: (row.avatar_url as string | null) ?? null,
+    default_color: (row.default_color as string | null) ?? null,
+    created_at: Number(row.created_at),
+    updated_at: Number(row.updated_at),
+  };
+}
+
+function normalizeUserRoutineRow(row: Record<string, unknown>): UserRoutineRow {
+  return {
+    ...(row as unknown as UserRoutineRow),
     start_min: Number(row.start_min),
     end_min: Number(row.end_min),
     is_public_label: Number(row.is_public_label),
@@ -105,6 +133,18 @@ const supabaseRepo: EventRepository = {
     return data ? normalizeParticipantRow(data as Record<string, unknown>) : undefined;
   },
 
+  async getParticipantByDiscordUser(eventId, discordUserId) {
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('participants')
+      .select('*')
+      .eq('event_id', eventId)
+      .eq('discord_user_id', discordUserId)
+      .maybeSingle();
+    if (error) throw new Error(`Supabase getParticipantByDiscordUser failed: ${error.message}`);
+    return data ? normalizeParticipantRow(data as Record<string, unknown>) : undefined;
+  },
+
   async getRulesByParticipantIds(participantIds) {
     if (participantIds.length === 0) return [];
     const sb = getAdminClient();
@@ -129,7 +169,25 @@ const supabaseRepo: EventRepository = {
 
   async updateEventRow(eventId, fields) {
     const sb = getAdminClient();
-    const { error } = await sb.from('events').update(fields).eq('id', eventId);
+    const payload: Record<string, unknown> = {
+      title: fields.title,
+      location: fields.location,
+      description: fields.description,
+      search_start: fields.search_start,
+      search_end: fields.search_end,
+      day_start_min: fields.day_start_min,
+      day_end_min: fields.day_end_min,
+      duration_mode: fields.duration_mode,
+      duration_value: fields.duration_value,
+      deadline: fields.deadline,
+      view_mode_override: fields.view_mode_override,
+      updated_at: fields.updated_at,
+    };
+    if (fields.discord_guild_id !== undefined) payload.discord_guild_id = fields.discord_guild_id;
+    if (fields.discord_guild_name !== undefined) payload.discord_guild_name = fields.discord_guild_name;
+    if (fields.restrict_to_guild !== undefined) payload.restrict_to_guild = fields.restrict_to_guild;
+
+    const { error } = await sb.from('events').update(payload).eq('id', eventId);
     if (error) throw new Error(`Supabase updateEventRow failed: ${error.message}`);
   },
 
@@ -199,6 +257,134 @@ const supabaseRepo: EventRepository = {
       .from('event_signals')
       .upsert({ event_id: eventId, updated_at: Date.now() }, { onConflict: 'event_id' });
     if (error) throw new Error(`Supabase notifyEventUpdated failed: ${error.message}`);
+  },
+
+  async upsertUser(user) {
+    const sb = getAdminClient();
+    const now = user.updated_at ?? Date.now();
+    const createdAt = user.created_at ?? now;
+
+    const { data: existing, error: fetchErr } = await sb
+      .from('users')
+      .select('*')
+      .eq('id', user.id)
+      .maybeSingle();
+    if (fetchErr) throw new Error(`Supabase upsertUser lookup failed: ${fetchErr.message}`);
+
+    if (existing) {
+      const updatePayload: Record<string, unknown> = {
+        username: user.username,
+        global_name: user.global_name,
+        avatar_url: user.avatar_url,
+        updated_at: now,
+      };
+      if (user.default_color !== undefined) {
+        updatePayload.default_color = user.default_color;
+      }
+      const { data, error } = await sb
+        .from('users')
+        .update(updatePayload)
+        .eq('id', user.id)
+        .select('*')
+        .single();
+      if (error) throw new Error(`Supabase upsertUser update failed: ${error.message}`);
+      return normalizeUserRow(data as Record<string, unknown>);
+    }
+
+    const { data, error } = await sb
+      .from('users')
+      .insert({
+        id: user.id,
+        username: user.username,
+        global_name: user.global_name,
+        avatar_url: user.avatar_url,
+        default_color: user.default_color ?? null,
+        created_at: createdAt,
+        updated_at: now,
+      })
+      .select('*')
+      .single();
+    if (error) throw new Error(`Supabase upsertUser insert failed: ${error.message}`);
+    return normalizeUserRow(data as Record<string, unknown>);
+  },
+
+  async getUserById(userId) {
+    const sb = getAdminClient();
+    const { data, error } = await sb.from('users').select('*').eq('id', userId).maybeSingle();
+    if (error) throw new Error(`Supabase getUserById failed: ${error.message}`);
+    return data ? normalizeUserRow(data as Record<string, unknown>) : undefined;
+  },
+
+  async updateUserDefaultColor(userId, defaultColor, updatedAt) {
+    const sb = getAdminClient();
+    const { error } = await sb
+      .from('users')
+      .update({ default_color: defaultColor, updated_at: updatedAt ?? Date.now() })
+      .eq('id', userId);
+    if (error) throw new Error(`Supabase updateUserDefaultColor failed: ${error.message}`);
+  },
+
+  async getUserRoutines(userId) {
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('user_routines')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: true });
+    if (error) throw new Error(`Supabase getUserRoutines failed: ${error.message}`);
+    return (data || []).map((r) => normalizeUserRoutineRow(r as Record<string, unknown>));
+  },
+
+  async replaceUserRoutines(userId, routines) {
+    const sb = getAdminClient();
+    const { error: delErr } = await sb.from('user_routines').delete().eq('user_id', userId);
+    if (delErr) throw new Error(`Supabase delete user_routines failed: ${delErr.message}`);
+
+    if (routines.length > 0) {
+      const normalized = routines.map((r) => ({ ...r, user_id: userId }));
+      const { error: insErr } = await sb.from('user_routines').insert(normalized);
+      if (insErr) throw new Error(`Supabase insert user_routines failed: ${insErr.message}`);
+    }
+
+    return supabaseRepo.getUserRoutines(userId);
+  },
+
+  async listEventsForUser(userId, guildIds) {
+    const sb = getAdminClient();
+    const uniqueGuilds = [...new Set(guildIds.filter((id) => typeof id === 'string' && id.length > 0))];
+
+    const { data: partRows, error: partErr } = await sb
+      .from('participants')
+      .select('event_id')
+      .eq('discord_user_id', userId);
+    if (partErr) throw new Error(`Supabase listEventsForUser participants failed: ${partErr.message}`);
+
+    const joinedEventIds = [
+      ...new Set((partRows || []).map((r) => r.event_id as string).filter(Boolean)),
+    ];
+
+    const queries: Array<PromiseLike<{ data: Record<string, unknown>[] | null; error: { message: string } | null }>> = [
+      sb.from('events').select('*').eq('host_user_id', userId),
+    ];
+
+    if (joinedEventIds.length > 0) {
+      queries.push(sb.from('events').select('*').in('id', joinedEventIds));
+    }
+    if (uniqueGuilds.length > 0) {
+      queries.push(sb.from('events').select('*').in('discord_guild_id', uniqueGuilds));
+    }
+
+    const results = await Promise.all(queries);
+    const byId = new Map<string, EventRow>();
+    for (const res of results) {
+      if (res.error) throw new Error(`Supabase listEventsForUser failed: ${res.error.message}`);
+      for (const raw of res.data || []) {
+        const normalized = normalizeEventRow(raw);
+        byId.set(normalized.id, normalized);
+      }
+    }
+
+    return Array.from(byId.values()).sort((a, b) => b.updated_at - a.updated_at);
   },
 };
 

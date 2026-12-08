@@ -3,6 +3,7 @@
 import { X } from 'lucide-react';
 import { useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { UserAvatar } from '@/components/UserAvatar';
 import { Alert, Badge, Button, cx } from '@/components/ui';
 import { getVisibleRuleLabel, summarizeManualRanges, summarizeRuleExceptions } from '@/lib/consensus';
 import { formatMinutes, getDayNames } from '@/lib/dates';
@@ -121,7 +122,13 @@ export function ParticipantsTab({
                     }}
                     className="flex items-center gap-2.5 min-w-0 min-h-[36px] text-left flex-1 cursor-pointer"
                   >
-                    <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
+                    <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
+                    <UserAvatar
+                      avatarUrl={p.avatarUrl}
+                      name={p.name}
+                      color={p.color}
+                      size="xs"
+                    />
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
                         <span className="truncate">{p.name}</span>
@@ -260,6 +267,12 @@ export function ParticipantsTab({
               >
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="w-2.5 h-2.5 rounded-full shrink-0 opacity-70" style={{ backgroundColor: p.color }} />
+                  <UserAvatar
+                    avatarUrl={p.avatarUrl}
+                    name={p.name}
+                    color={p.color}
+                    size="xs"
+                  />
                   <div className="min-w-0">
                     <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {p.name}
@@ -294,11 +307,13 @@ export function ParticipantsTab({
         )}
       </div>
 
-      <div className="pt-2.5 border-t border-slate-200 dark:border-[#242e3d]">
-        <Button variant="secondary" block onClick={onOpenJoinModal} className="min-h-[44px] sm:min-h-[38px]">
-          {t('joinOrSwitchBtn')}
-        </Button>
-      </div>
+      {!activeUser && (
+        <div className="pt-2.5 border-t border-slate-200 dark:border-[#242e3d]">
+          <Button variant="primary" block onClick={onOpenJoinModal} className="min-h-[44px] sm:min-h-[38px]">
+            {t('joinEventBtn')}
+          </Button>
+        </div>
+      )}
     </div>
   );
 }

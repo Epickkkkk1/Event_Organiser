@@ -11,7 +11,6 @@ import type { DurationMode, EventDTO } from '@/lib/types';
 
 interface EditEventModalProps {
   event: EventDTO;
-  hostToken: string | null;
   onClose: () => void;
   onSave: (patch: {
     title: string;
@@ -25,7 +24,6 @@ interface EditEventModalProps {
     durationValue: number;
     deadline: string | null;
   }) => Promise<void>;
-  onCopyHostLink: () => void;
   onToast: (msg: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -34,10 +32,8 @@ const INPUT_CLASS =
 
 export function EditEventModal({
   event,
-  hostToken,
   onClose,
   onSave,
-  onCopyHostLink,
   onToast,
 }: EditEventModalProps) {
   const { lang, t } = useAppPreferences();
@@ -304,15 +300,6 @@ export function EditEventModal({
               ariaLabel={t('deadlineFieldLabel')}
             />
           </div>
-
-          {hostToken && (
-            <div className="rounded-xl border border-slate-200 bg-slate-50 p-3 space-y-2 dark:border-[#242e3d] dark:bg-[#131922]">
-              <p className="text-xs text-slate-600 dark:text-slate-400">{t('hostLinkHint')}</p>
-              <Button variant="secondary" size="sm" block onClick={onCopyHostLink}>
-                {t('copyHostLinkBtn')}
-              </Button>
-            </div>
-          )}
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-[#242e3d]">
             <Button variant="secondary" onClick={onClose}>

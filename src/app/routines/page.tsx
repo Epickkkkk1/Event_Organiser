@@ -2,16 +2,20 @@
 
 import {
   Check,
+  CheckCircle2,
   Clock,
   Eye,
   EyeOff,
+  Loader2,
   Pencil,
   Plus,
   Trash2,
   X,
 } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { useAuth } from '@/components/AuthProvider';
+import { SignInGate } from '@/components/SignInGate';
 import {
   Alert,
   Badge,
@@ -23,8 +27,7 @@ import {
   cx,
 } from '@/components/ui';
 import { formatMinutes, getDayNames } from '@/lib/dates';
-import { loadSavedRoutines, saveRoutines } from '@/lib/localProfile';
-import type { SavedRoutine } from '@/lib/types';
+import type { UserRoutineDTO } from '@/lib/types';
 
 const INPUT_CLASS =
   'min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-700 focus:outline-none dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500';
@@ -52,10 +55,15 @@ const DEFAULT_DRAFT: RoutineDraft = {
   enabled: true,
 };
 
+type SyncStatus = 'idle' | 'saving' | 'saved' | 'error';
+
 export default function RoutinesPage() {
   const { lang, t } = useAppPreferences();
-  const [routines, setRoutines] = useState<SavedRoutine[]>([]);
-  const [hydrated, setHydrated] = useState(false);
+  const { user, loading: authLoading } = useAuth();
+  const [routines, setRoutines] = useState<UserRoutineDTO[]>([]);
+  const [loadingRoutines, setLoadingRoutines] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
 
   const [newDraft, setNewDraft] = useState<RoutineDraft>(DEFAULT_DRAFT);
   const [addError, setAddError] = useState('');
@@ -64,16 +72,78 @@ export default function RoutinesPage() {
   const [editDraft, setEditDraft] = useState<RoutineDraft>(DEFAULT_DRAFT);
   const [editError, setEditError] = useState('');
 
+  const fetchRoutines = useCallback(async () => {
+    if (!user) {
+      setRoutines([]);
+      return;
+    }
+    setLoadingRoutines(true);
+    setLoadError(false);
+    try {
+      const res = await fetch('/api/me/routines', {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        setLoadError(true);
+        return;
+      }
+      const data = (await res.json()) as { routines?: UserRoutineDTO[] };
+      setRoutines(Array.isArray(data.routines) ? data.routines : []);
+    } catch {
+      setLoadError(true);
+    } finally {
+      setLoadingRoutines(false);
+    }
+  }, [user]);
+
   useEffect(() => {
-    setRoutines(loadSavedRoutines());
-    setHydrated(true);
-  }, []);
+    if (!authLoading && user) {
+      fetchRoutines();
+    } else if (!authLoading && !user) {
+      setRoutines([]);
+    }
+  }, [authLoading, user, fetchRoutines]);
 
   const dayNames = getDayNames(lang);
 
-  const commitRoutines = (next: SavedRoutine[]) => {
+  const commitRoutines = async (next: UserRoutineDTO[]): Promise<boolean> => {
+    const prev = routines;
     setRoutines(next);
-    saveRoutines(next);
+    setSyncStatus('saving');
+    try {
+      const res = await fetch('/api/me/routines', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({
+          routines: next.map((r) => ({
+            id: r.id,
+            label: r.label,
+            days: r.days,
+            startMin: r.startMin,
+            endMin: r.endMin,
+            isPublicLabel: r.isPublicLabel,
+            enabled: r.enabled,
+          })),
+        }),
+      });
+      if (!res.ok) {
+        setRoutines(prev);
+        setSyncStatus('error');
+        return false;
+      }
+      const data = (await res.json()) as { routines?: UserRoutineDTO[] };
+      if (Array.isArray(data.routines)) {
+        setRoutines(data.routines);
+      }
+      setSyncStatus('saved');
+      return true;
+    } catch {
+      setRoutines(prev);
+      setSyncStatus('error');
+      return false;
+    }
   };
 
   const toggleDayInDraft = (
@@ -94,24 +164,30 @@ export default function RoutinesPage() {
     return '';
   };
 
-  const handleAddRoutine = (e: React.FormEvent) => {
+  const handleAddRoutine = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!user) return;
     const err = validateDraft(newDraft);
     if (err) {
       setAddError(err);
       return;
     }
     setAddError('');
-    const created: SavedRoutine = {
+    const created: UserRoutineDTO = {
+      id: `ur-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      userId: user.id,
       label: newDraft.label.trim(),
       days: [...newDraft.days].sort((a, b) => a - b),
       startMin: newDraft.startMin,
       endMin: newDraft.endMin,
       isPublicLabel: newDraft.isPublicLabel,
       enabled: true,
+      createdAt: Date.now(),
     };
-    commitRoutines([...routines, created]);
-    setNewDraft({ ...DEFAULT_DRAFT, label: '' });
+    const ok = await commitRoutines([...routines, created]);
+    if (ok) {
+      setNewDraft({ ...DEFAULT_DRAFT, label: '' });
+    }
   };
 
   const startEditing = (idx: number) => {
@@ -128,7 +204,7 @@ export default function RoutinesPage() {
     });
   };
 
-  const handleSaveEdit = (idx: number) => {
+  const handleSaveEdit = async (idx: number) => {
     const err = validateDraft(editDraft);
     if (err) {
       setEditError(err);
@@ -137,6 +213,7 @@ export default function RoutinesPage() {
     const next = routines.map((item, i) =>
       i === idx
         ? {
+            ...item,
             label: editDraft.label.trim(),
             days: [...editDraft.days].sort((a, b) => a - b),
             startMin: editDraft.startMin,
@@ -146,9 +223,11 @@ export default function RoutinesPage() {
           }
         : item
     );
-    commitRoutines(next);
-    setEditingIndex(null);
-    setEditError('');
+    const ok = await commitRoutines(next);
+    if (ok) {
+      setEditingIndex(null);
+      setEditError('');
+    }
   };
 
   const handleToggleEnabled = (idx: number) => {
@@ -177,384 +256,486 @@ export default function RoutinesPage() {
   };
 
   return (
-    <div>
+    <div className="space-y-5">
       <PageHeader
         back={{ href: '/', label: t('backToEvents') }}
         title={t('routinesPageTitle')}
-        subtitle={t('routinesPageDesc')}
+        subtitle={t('routinesPageDescAuth')}
+        action={
+          user ? (
+            <div className="flex items-center gap-2">
+              {syncStatus === 'saving' ? (
+                <Badge tone="neutral">
+                  <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+                  <span>{t('savingStatus')}</span>
+                </Badge>
+              ) : syncStatus === 'saved' ? (
+                <Badge tone="success">
+                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  <span>{t('savedSyncedStatus')}</span>
+                </Badge>
+              ) : null}
+            </div>
+          ) : undefined
+        }
       />
 
-      <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
-        <Panel
-          className="lg:col-span-5"
-          title={t('addRoutineTitle')}
-          bodyClassName="space-y-4"
-        >
-          <form onSubmit={handleAddRoutine} className="space-y-4">
-            <label className="block space-y-1.5">
-              <span className={LABEL_CLASS}>
-                {lang === 'zh' ? '作息標籤' : 'Label'}
-              </span>
-              <input
-                type="text"
-                value={newDraft.label}
-                onChange={(e) => setNewDraft({ ...newDraft, label: e.target.value })}
-                placeholder={t('routineLabelPlaceholder')}
-                className={INPUT_CLASS}
-              />
-            </label>
+      {authLoading ? (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+          <Panel className="lg:col-span-5" bodyClassName="space-y-3">
+            <Skeleton className="h-10 w-full" />
+            <Skeleton className="h-24 w-full" />
+          </Panel>
+          <Panel className="lg:col-span-7" bodyClassName="space-y-3">
+            <Skeleton className="h-20 w-full" />
+            <Skeleton className="h-20 w-full" />
+          </Panel>
+        </div>
+      ) : !user ? (
+        <SignInGate nextPath="/routines" />
+      ) : (
+        <>
+          {syncStatus === 'error' ? (
+            <Alert kind="error">{t('syncErrorStatus')}</Alert>
+          ) : null}
 
-            <div className="space-y-2">
-              <span className={LABEL_CLASS}>{t('weekdaysLabel')}</span>
-              <div className="flex flex-wrap gap-1.5">
-                {dayNames.map((day, idx) => {
-                  const selected = newDraft.days.includes(idx);
-                  return (
-                    <button
-                      key={day}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => toggleDayInDraft(newDraft, idx, setNewDraft)}
-                      className={cx(
-                        'min-h-[38px] min-w-[44px] rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
-                        selected
-                          ? 'border-brand-700 bg-brand-700 text-white dark:border-teal-600 dark:bg-teal-600'
-                          : 'border-slate-300 bg-white text-slate-700 hover:border-brand-600 hover:bg-brand-50 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-300 dark:hover:bg-teal-950/50'
-                      )}
-                    >
-                      {day}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
+          {loadError ? (
+            <Alert
+              kind="error"
+              action={
+                <Button variant="secondary" size="sm" onClick={fetchRoutines}>
+                  {t('retryBtn')}
+                </Button>
+              }
+            >
+              {t('toastActionFailed')}
+            </Alert>
+          ) : null}
 
-            <div className="space-y-1.5">
-              <span className={LABEL_CLASS}>{t('timeRangeLabel')}</span>
-              <div className="grid grid-cols-2 gap-3">
-                <select
-                  aria-label={t('dailyStartLabel')}
-                  value={newDraft.startMin}
-                  onChange={(e) =>
-                    setNewDraft({ ...newDraft, startMin: Number(e.target.value) })
-                  }
-                  className={INPUT_CLASS}
-                >
-                  {TIME_STEPS.slice(0, -1).map((m) => (
-                    <option key={m} value={m}>
-                      {formatMinutes(m)}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label={t('dailyEndLabel')}
-                  value={newDraft.endMin}
-                  onChange={(e) =>
-                    setNewDraft({ ...newDraft, endMin: Number(e.target.value) })
-                  }
-                  className={INPUT_CLASS}
-                >
-                  {TIME_STEPS.slice(1).map((m) => (
-                    <option key={m} value={m}>
-                      {formatMinutes(m)}
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </div>
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+            <Panel
+              className="lg:col-span-5"
+              title={t('addRoutineTitle')}
+              bodyClassName="space-y-4"
+            >
+              <form onSubmit={handleAddRoutine} className="space-y-4">
+                <label className="block space-y-1.5">
+                  <span className={LABEL_CLASS}>
+                    {lang === 'zh' ? '作息標籤' : 'Label'}
+                  </span>
+                  <input
+                    type="text"
+                    value={newDraft.label}
+                    onChange={(e) =>
+                      setNewDraft({ ...newDraft, label: e.target.value })
+                    }
+                    placeholder={t('routineLabelPlaceholder')}
+                    className={INPUT_CLASS}
+                  />
+                </label>
 
-            <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={!newDraft.isPublicLabel}
-                onChange={(e) =>
-                  setNewDraft({ ...newDraft, isPublicLabel: !e.target.checked })
-                }
-                className="h-4 w-4 rounded accent-brand-700 dark:accent-teal-500 cursor-pointer"
-              />
-              <span>{t('keepLabelPrivate')}</span>
-            </label>
-
-            {addError ? <Alert kind="error">{addError}</Alert> : null}
-
-            <Button type="submit" variant="primary" block>
-              <Plus className="h-4 w-4" aria-hidden="true" />
-              <span>{t('saveRoutineAction')}</span>
-            </Button>
-          </form>
-        </Panel>
-
-        <Panel
-          className="lg:col-span-7"
-          title={t('recurringRulesTitle')}
-          action={
-            hydrated ? (
-              <Badge tone="brand">{routines.length}</Badge>
-            ) : undefined
-          }
-          bodyClassName="space-y-3"
-        >
-          {!hydrated ? (
-            <div className="space-y-3">
-              <Skeleton className="h-20 w-full" />
-              <Skeleton className="h-20 w-full" />
-            </div>
-          ) : routines.length === 0 ? (
-            <div className="flex flex-col items-center justify-center py-8 text-center">
-              <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-brand-50 text-brand-700 dark:bg-teal-950/60 dark:text-teal-300">
-                <Clock className="h-5 w-5" aria-hidden="true" />
-              </div>
-              <p className="max-w-sm text-sm text-slate-600 dark:text-slate-400">
-                {t('noSavedRoutines')}
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              {routines.map((routine, idx) => {
-                const isEditing = editingIndex === idx;
-                return (
-                  <Card
-                    key={`${routine.label}-${idx}`}
-                    padding="sm"
-                    className={cx(
-                      'bg-slate-50/70 dark:bg-[#131922]',
-                      !routine.enabled && !isEditing && 'opacity-75'
-                    )}
-                  >
-                    {isEditing ? (
-                      <div className="space-y-3">
-                        <input
-                          type="text"
-                          value={editDraft.label}
-                          onChange={(e) =>
-                            setEditDraft({ ...editDraft, label: e.target.value })
+                <div className="space-y-2">
+                  <span className={LABEL_CLASS}>{t('weekdaysLabel')}</span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {dayNames.map((day, idx) => {
+                      const selected = newDraft.days.includes(idx);
+                      return (
+                        <button
+                          key={day}
+                          type="button"
+                          aria-pressed={selected}
+                          onClick={() =>
+                            toggleDayInDraft(newDraft, idx, setNewDraft)
                           }
-                          placeholder={t('routineLabelPlaceholder')}
-                          className={INPUT_CLASS}
-                        />
+                          className={cx(
+                            'min-h-[38px] min-w-[44px] rounded-lg border px-2.5 py-1.5 text-xs font-medium transition-colors cursor-pointer',
+                            selected
+                              ? 'border-brand-700 bg-brand-700 text-white dark:border-teal-600 dark:bg-teal-600'
+                              : 'border-slate-300 bg-white text-slate-700 hover:border-brand-600 hover:bg-brand-50 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-300 dark:hover:bg-teal-950/50'
+                          )}
+                        >
+                          {day}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
 
-                        <div className="flex flex-wrap gap-1.5">
-                          {dayNames.map((day, dIdx) => {
-                            const selected = editDraft.days.includes(dIdx);
-                            return (
-                              <button
-                                key={day}
-                                type="button"
-                                aria-pressed={selected}
-                                onClick={() =>
-                                  toggleDayInDraft(editDraft, dIdx, setEditDraft)
-                                }
-                                className={cx(
-                                  'min-h-[36px] min-w-[40px] rounded-lg border px-2 py-1 text-xs font-medium transition-colors cursor-pointer',
-                                  selected
-                                    ? 'border-brand-700 bg-brand-700 text-white dark:border-teal-600 dark:bg-teal-600'
-                                    : 'border-slate-300 bg-white text-slate-700 hover:border-brand-600 dark:border-[#2c384a] dark:bg-[#161d27] dark:text-slate-300'
-                                )}
-                              >
-                                {day}
-                              </button>
-                            );
-                          })}
-                        </div>
+                <div className="space-y-1.5">
+                  <span className={LABEL_CLASS}>{t('timeRangeLabel')}</span>
+                  <div className="grid grid-cols-2 gap-3">
+                    <select
+                      aria-label={t('dailyStartLabel')}
+                      value={newDraft.startMin}
+                      onChange={(e) =>
+                        setNewDraft({
+                          ...newDraft,
+                          startMin: Number(e.target.value),
+                        })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      {TIME_STEPS.slice(0, -1).map((m) => (
+                        <option key={m} value={m}>
+                          {formatMinutes(m)}
+                        </option>
+                      ))}
+                    </select>
+                    <select
+                      aria-label={t('dailyEndLabel')}
+                      value={newDraft.endMin}
+                      onChange={(e) =>
+                        setNewDraft({
+                          ...newDraft,
+                          endMin: Number(e.target.value),
+                        })
+                      }
+                      className={INPUT_CLASS}
+                    >
+                      {TIME_STEPS.slice(1).map((m) => (
+                        <option key={m} value={m}>
+                          {formatMinutes(m)}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
 
-                        <div className="grid grid-cols-2 gap-3">
-                          <select
-                            aria-label={t('dailyStartLabel')}
-                            value={editDraft.startMin}
-                            onChange={(e) =>
-                              setEditDraft({
-                                ...editDraft,
-                                startMin: Number(e.target.value),
-                              })
-                            }
-                            className={INPUT_CLASS}
-                          >
-                            {TIME_STEPS.slice(0, -1).map((m) => (
-                              <option key={m} value={m}>
-                                {formatMinutes(m)}
-                              </option>
-                            ))}
-                          </select>
-                          <select
-                            aria-label={t('dailyEndLabel')}
-                            value={editDraft.endMin}
-                            onChange={(e) =>
-                              setEditDraft({
-                                ...editDraft,
-                                endMin: Number(e.target.value),
-                              })
-                            }
-                            className={INPUT_CLASS}
-                          >
-                            {TIME_STEPS.slice(1).map((m) => (
-                              <option key={m} value={m}>
-                                {formatMinutes(m)}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
+                <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={!newDraft.isPublicLabel}
+                    onChange={(e) =>
+                      setNewDraft({
+                        ...newDraft,
+                        isPublicLabel: !e.target.checked,
+                      })
+                    }
+                    className="h-4 w-4 rounded accent-brand-700 dark:accent-teal-500 cursor-pointer"
+                  />
+                  <span>{t('keepLabelPrivate')}</span>
+                </label>
 
-                        <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700 dark:text-slate-300">
-                          <label className="inline-flex items-center gap-2 cursor-pointer">
+                {addError ? <Alert kind="error">{addError}</Alert> : null}
+
+                <Button
+                  type="submit"
+                  variant="primary"
+                  block
+                  busy={syncStatus === 'saving'}
+                >
+                  <Plus className="h-4 w-4" aria-hidden="true" />
+                  <span>{t('saveRoutineAction')}</span>
+                </Button>
+              </form>
+            </Panel>
+
+            <Panel
+              className="lg:col-span-7"
+              title={t('recurringRulesTitle')}
+              action={
+                !loadingRoutines ? (
+                  <Badge tone="brand">{routines.length}</Badge>
+                ) : undefined
+              }
+              bodyClassName="space-y-3"
+            >
+              {loadingRoutines ? (
+                <div className="space-y-3">
+                  <Skeleton className="h-20 w-full" />
+                  <Skeleton className="h-20 w-full" />
+                </div>
+              ) : routines.length === 0 ? (
+                <div className="flex flex-col items-center justify-center py-8 text-center">
+                  <div className="mb-3 flex h-11 w-11 items-center justify-center rounded-2xl bg-brand-50 text-brand-700 dark:bg-teal-950/60 dark:text-teal-300">
+                    <Clock className="h-5 w-5" aria-hidden="true" />
+                  </div>
+                  <p className="max-w-sm text-sm text-slate-600 dark:text-slate-400">
+                    {t('noSavedRoutines')}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {routines.map((routine, idx) => {
+                    const isEditing = editingIndex === idx;
+                    return (
+                      <Card
+                        key={routine.id || `${routine.label}-${idx}`}
+                        padding="sm"
+                        className={cx(
+                          'bg-slate-50/70 dark:bg-[#131922]',
+                          !routine.enabled && !isEditing && 'opacity-75'
+                        )}
+                      >
+                        {isEditing ? (
+                          <div className="space-y-3">
                             <input
-                              type="checkbox"
-                              checked={editDraft.enabled}
+                              type="text"
+                              value={editDraft.label}
                               onChange={(e) =>
                                 setEditDraft({
                                   ...editDraft,
-                                  enabled: e.target.checked,
+                                  label: e.target.value,
                                 })
                               }
-                              className="h-4 w-4 rounded accent-brand-700 dark:accent-teal-500"
+                              placeholder={t('routineLabelPlaceholder')}
+                              className={INPUT_CLASS}
                             />
-                            <span>{lang === 'zh' ? '啟用此作息' : 'Enabled'}</span>
-                          </label>
 
-                          <label className="inline-flex items-center gap-2 cursor-pointer">
-                            <input
-                              type="checkbox"
-                              checked={!editDraft.isPublicLabel}
-                              onChange={(e) =>
-                                setEditDraft({
-                                  ...editDraft,
-                                  isPublicLabel: !e.target.checked,
-                                })
-                              }
-                              className="h-4 w-4 rounded accent-brand-700 dark:accent-teal-500"
-                            />
-                            <span>{t('keepLabelPrivate')}</span>
-                          </label>
-                        </div>
-
-                        {editError ? <Alert kind="error">{editError}</Alert> : null}
-
-                        <div className="flex items-center justify-end gap-2">
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => {
-                              setEditingIndex(null);
-                              setEditError('');
-                            }}
-                          >
-                            <X className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>{t('cancelBtn')}</span>
-                          </Button>
-                          <Button
-                            variant="primary"
-                            size="sm"
-                            onClick={() => handleSaveEdit(idx)}
-                          >
-                            <Check className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>{t('saveBtn')}</span>
-                          </Button>
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-                        <div className="flex items-start gap-3 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={routine.enabled}
-                            onChange={() => handleToggleEnabled(idx)}
-                            aria-label={
-                              routine.label || t('untitledRecurring')
-                            }
-                            className="mt-1 h-4 w-4 shrink-0 rounded accent-brand-700 dark:accent-teal-500 cursor-pointer"
-                          />
-
-                          <div className="min-w-0 space-y-1.5">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span
-                                className={cx(
-                                  'text-sm font-semibold text-slate-900 dark:text-slate-100',
-                                  !routine.enabled && 'line-through text-slate-500 dark:text-slate-400'
-                                )}
-                              >
-                                {routine.label || t('untitledRecurring')}
-                              </span>
-                              <Badge tone={routine.enabled ? 'brand' : 'neutral'}>
-                                {routine.enabled
-                                  ? lang === 'zh'
-                                    ? '已啟用'
-                                    : 'Enabled'
-                                  : lang === 'zh'
-                                  ? '已停用'
-                                  : 'Paused'}
-                              </Badge>
-                              <button
-                                type="button"
-                                onClick={() => handleTogglePublic(idx)}
-                                title={
-                                  routine.isPublicLabel
-                                    ? t('publicLabelBtn')
-                                    : t('privateLabelBtn')
-                                }
-                                className="cursor-pointer"
-                              >
-                                <Badge
-                                  tone={routine.isPublicLabel ? 'success' : 'warning'}
-                                >
-                                  {routine.isPublicLabel ? (
-                                    <Eye className="h-3 w-3" aria-hidden="true" />
-                                  ) : (
-                                    <EyeOff className="h-3 w-3" aria-hidden="true" />
-                                  )}
-                                  <span>
-                                    {routine.isPublicLabel
-                                      ? t('publicTag')
-                                      : t('privateTag')}
-                                  </span>
-                                </Badge>
-                              </button>
+                            <div className="flex flex-wrap gap-1.5">
+                              {dayNames.map((day, dIdx) => {
+                                const selected = editDraft.days.includes(dIdx);
+                                return (
+                                  <button
+                                    key={day}
+                                    type="button"
+                                    aria-pressed={selected}
+                                    onClick={() =>
+                                      toggleDayInDraft(
+                                        editDraft,
+                                        dIdx,
+                                        setEditDraft
+                                      )
+                                    }
+                                    className={cx(
+                                      'min-h-[36px] min-w-[40px] rounded-lg border px-2 py-1 text-xs font-medium transition-colors cursor-pointer',
+                                      selected
+                                        ? 'border-brand-700 bg-brand-700 text-white dark:border-teal-600 dark:bg-teal-600'
+                                        : 'border-slate-300 bg-white text-slate-700 hover:border-brand-600 dark:border-[#2c384a] dark:bg-[#161d27] dark:text-slate-300'
+                                    )}
+                                  >
+                                    {day}
+                                  </button>
+                                );
+                              })}
                             </div>
 
-                            <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
-                              <span className="font-medium text-slate-700 dark:text-slate-300">
-                                {formatMinutes(routine.startMin)} –{' '}
-                                {formatMinutes(routine.endMin)}
-                              </span>
-                              <span>·</span>
-                              <div className="flex flex-wrap gap-1">
-                                {routine.days.map((d) => (
-                                  <Badge key={d} tone="neutral">
-                                    {dayNames[d]}
-                                  </Badge>
+                            <div className="grid grid-cols-2 gap-3">
+                              <select
+                                aria-label={t('dailyStartLabel')}
+                                value={editDraft.startMin}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    startMin: Number(e.target.value),
+                                  })
+                                }
+                                className={INPUT_CLASS}
+                              >
+                                {TIME_STEPS.slice(0, -1).map((m) => (
+                                  <option key={m} value={m}>
+                                    {formatMinutes(m)}
+                                  </option>
                                 ))}
-                              </div>
+                              </select>
+                              <select
+                                aria-label={t('dailyEndLabel')}
+                                value={editDraft.endMin}
+                                onChange={(e) =>
+                                  setEditDraft({
+                                    ...editDraft,
+                                    endMin: Number(e.target.value),
+                                  })
+                                }
+                                className={INPUT_CLASS}
+                              >
+                                {TIME_STEPS.slice(1).map((m) => (
+                                  <option key={m} value={m}>
+                                    {formatMinutes(m)}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700 dark:text-slate-300">
+                              <label className="inline-flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={editDraft.enabled}
+                                  onChange={(e) =>
+                                    setEditDraft({
+                                      ...editDraft,
+                                      enabled: e.target.checked,
+                                    })
+                                  }
+                                  className="h-4 w-4 rounded accent-brand-700 dark:accent-teal-500"
+                                />
+                                <span>
+                                  {lang === 'zh' ? '啟用此作息' : 'Enabled'}
+                                </span>
+                              </label>
+
+                              <label className="inline-flex items-center gap-2 cursor-pointer">
+                                <input
+                                  type="checkbox"
+                                  checked={!editDraft.isPublicLabel}
+                                  onChange={(e) =>
+                                    setEditDraft({
+                                      ...editDraft,
+                                      isPublicLabel: !e.target.checked,
+                                    })
+                                  }
+                                  className="h-4 w-4 rounded accent-brand-700 dark:accent-teal-500"
+                                />
+                                <span>{t('keepLabelPrivate')}</span>
+                              </label>
+                            </div>
+
+                            {editError ? (
+                              <Alert kind="error">{editError}</Alert>
+                            ) : null}
+
+                            <div className="flex items-center justify-end gap-2">
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => {
+                                  setEditingIndex(null);
+                                  setEditError('');
+                                }}
+                              >
+                                <X className="h-3.5 w-3.5" aria-hidden="true" />
+                                <span>{t('cancelBtn')}</span>
+                              </Button>
+                              <Button
+                                variant="primary"
+                                size="sm"
+                                onClick={() => handleSaveEdit(idx)}
+                              >
+                                <Check
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                                <span>{t('saveBtn')}</span>
+                              </Button>
                             </div>
                           </div>
-                        </div>
+                        ) : (
+                          <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+                            <div className="flex items-start gap-3 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={routine.enabled}
+                                onChange={() => handleToggleEnabled(idx)}
+                                aria-label={
+                                  routine.label || t('untitledRecurring')
+                                }
+                                className="mt-1 h-4 w-4 shrink-0 rounded accent-brand-700 dark:accent-teal-500 cursor-pointer"
+                              />
 
-                        <div className="flex items-center justify-end gap-1.5 shrink-0">
-                          <Button
-                            variant="secondary"
-                            size="sm"
-                            onClick={() => startEditing(idx)}
-                          >
-                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>{t('editBtn')}</span>
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => handleDelete(idx)}
-                            aria-label={t('deleteBtn')}
-                            className="text-slate-500 hover:bg-red-50 hover:text-red-600 dark:text-slate-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                            <span>{t('deleteBtn')}</span>
-                          </Button>
-                        </div>
-                      </div>
-                    )}
-                  </Card>
-                );
-              })}
-            </div>
-          )}
-        </Panel>
-      </div>
+                              <div className="min-w-0 space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span
+                                    className={cx(
+                                      'text-sm font-semibold text-slate-900 dark:text-slate-100',
+                                      !routine.enabled &&
+                                        'line-through text-slate-500 dark:text-slate-400'
+                                    )}
+                                  >
+                                    {routine.label || t('untitledRecurring')}
+                                  </span>
+                                  <Badge
+                                    tone={routine.enabled ? 'brand' : 'neutral'}
+                                  >
+                                    {routine.enabled
+                                      ? lang === 'zh'
+                                        ? '已啟用'
+                                        : 'Enabled'
+                                      : lang === 'zh'
+                                      ? '已停用'
+                                      : 'Paused'}
+                                  </Badge>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleTogglePublic(idx)}
+                                    title={
+                                      routine.isPublicLabel
+                                        ? t('publicLabelBtn')
+                                        : t('privateLabelBtn')
+                                    }
+                                    className="cursor-pointer"
+                                  >
+                                    <Badge
+                                      tone={
+                                        routine.isPublicLabel
+                                          ? 'success'
+                                          : 'warning'
+                                      }
+                                    >
+                                      {routine.isPublicLabel ? (
+                                        <Eye
+                                          className="h-3 w-3"
+                                          aria-hidden="true"
+                                        />
+                                      ) : (
+                                        <EyeOff
+                                          className="h-3 w-3"
+                                          aria-hidden="true"
+                                        />
+                                      )}
+                                      <span>
+                                        {routine.isPublicLabel
+                                          ? t('publicTag')
+                                          : t('privateTag')}
+                                      </span>
+                                    </Badge>
+                                  </button>
+                                </div>
+
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 dark:text-slate-400">
+                                  <span className="font-medium text-slate-700 dark:text-slate-300">
+                                    {formatMinutes(routine.startMin)} –{' '}
+                                    {formatMinutes(routine.endMin)}
+                                  </span>
+                                  <span>·</span>
+                                  <div className="flex flex-wrap gap-1">
+                                    {routine.days.map((d) => (
+                                      <Badge key={d} tone="neutral">
+                                        {dayNames[d]}
+                                      </Badge>
+                                    ))}
+                                  </div>
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="flex items-center justify-end gap-1.5 shrink-0">
+                              <Button
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => startEditing(idx)}
+                              >
+                                <Pencil
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                                <span>{t('editBtn')}</span>
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() => handleDelete(idx)}
+                                aria-label={t('deleteBtn')}
+                                className="text-slate-500 hover:bg-red-50 hover:text-red-600 dark:text-slate-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                              >
+                                <Trash2
+                                  className="h-3.5 w-3.5"
+                                  aria-hidden="true"
+                                />
+                                <span>{t('deleteBtn')}</span>
+                              </Button>
+                            </div>
+                          </div>
+                        )}
+                      </Card>
+                    );
+                  })}
+                </div>
+              )}
+            </Panel>
+          </div>
+        </>
+      )}
     </div>
   );
 }

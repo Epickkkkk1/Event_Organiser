@@ -13,7 +13,10 @@ import {
   User,
 } from 'lucide-react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
-import { SHELL_WIDTH, cx } from '@/components/ui';
+import { useAuth } from '@/components/AuthProvider';
+import { DiscordLogo } from '@/components/SignInGate';
+import { UserAvatar } from '@/components/UserAvatar';
+import { SHELL_WIDTH, Skeleton, cx } from '@/components/ui';
 
 interface NavItem {
   href: string;
@@ -89,6 +92,8 @@ function SyncSlotMark() {
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname() || '/';
   const { theme, t, toggleLang, toggleTheme } = useAppPreferences();
+  const { user, loading: authLoading } = useAuth();
+  const displayName = user?.globalName || user?.username || '';
 
   return (
     <div className="min-h-screen flex flex-col bg-[var(--background)] text-[var(--foreground)]">
@@ -179,6 +184,35 @@ export function AppShell({ children }: { children: ReactNode }) {
                 </>
               )}
             </button>
+
+            {authLoading ? (
+              <Skeleton className="hidden sm:block h-9 w-24 rounded-lg" />
+            ) : user ? (
+              <Link
+                href="/account"
+                title={displayName}
+                className="tap md:min-h-[36px] md:min-w-0 inline-flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-medium text-slate-800 hover:border-brand-600 hover:bg-brand-50/60 dark:border-[#2c384a] dark:bg-[#161d27] dark:text-slate-100 dark:hover:border-teal-500 dark:hover:bg-[#1d2634] transition-colors"
+              >
+                <UserAvatar
+                  avatarUrl={user.avatarUrl}
+                  name={displayName}
+                  color={user.defaultColor}
+                  size="xs"
+                />
+                <span className="hidden sm:inline max-w-[120px] truncate">
+                  {displayName}
+                </span>
+              </Link>
+            ) : (
+              <a
+                href={`/api/auth/discord?next=${encodeURIComponent(pathname)}`}
+                className="tap md:min-h-[36px] md:min-w-0 inline-flex items-center justify-center gap-1.5 rounded-lg bg-[#5865F2] px-2.5 py-1.5 text-xs font-semibold text-white hover:bg-[#4752C4] active:bg-[#3C45A5] transition-colors"
+              >
+                <DiscordLogo className="h-3.5 w-3.5 shrink-0" />
+                <span className="hidden sm:inline">{t('signInWithDiscord')}</span>
+                <span className="sm:hidden">{t('signInCompactBtn')}</span>
+              </a>
+            )}
           </div>
         </div>
       </header>

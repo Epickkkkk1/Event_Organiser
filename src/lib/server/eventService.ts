@@ -11,6 +11,8 @@ import type {
   ParticipantDTO,
   ParticipantStatus,
   RecurringRule,
+  UserDTO,
+  UserRoutineDTO,
   ViewMode,
 } from '../types';
 import {
@@ -19,8 +21,16 @@ import {
   sha256,
   verifyHostToken,
   verifyParticipantToken,
+  type SessionPayload,
 } from './auth';
-import type { EventRepository, EventRow, ParticipantRow, RuleRow } from './repoTypes';
+import type {
+  EventRepository,
+  EventRow,
+  ParticipantRow,
+  RuleRow,
+  UserRoutineRow,
+  UserRow,
+} from './repoTypes';
 import { getSupabaseRepo } from './supabaseRepo';
 
 export class ServiceError extends Error {
@@ -33,11 +43,23 @@ export class ServiceError extends Error {
   }
 }
 
+export interface ViewerAuth {
+  session?: SessionPayload | null;
+  hostToken?: string | null;
+  participantToken?: string | null;
+}
+
+export type DashboardEventDTO = EventDTO & {
+  role: 'host' | 'joined' | 'guild';
+  participantCount: number;
+  respondedCount: number;
+};
+
 export function isSupabaseConfigured(): boolean {
   return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
 }
 
-async function getRepo(): Promise<EventRepository> {
+export async function getRepo(): Promise<EventRepository> {
   if (isSupabaseConfigured()) {
     return getSupabaseRepo();
   }
@@ -54,24 +76,185 @@ function safeParseJson<T>(raw: string | null | undefined, fallback: T): T {
   }
 }
 
-export async function createEvent(input: {
-  title: string;
-  hostName: string;
-  hostColor?: string;
-  mode: EventMode;
-  searchStart: string;
-  searchEnd: string;
-  dayStartMin?: number;
-  dayEndMin?: number;
-  durationMode: DurationMode;
-  durationValue: number;
-  location?: string;
-  description?: string;
-  deadline?: string | null;
-}): Promise<{ eventId: string; hostToken: string; participantId: string; participantToken: string }> {
+export function toUserDTO(row: UserRow): UserDTO {
+  return {
+    id: row.id,
+    username: row.username,
+    globalName: row.global_name,
+    avatarUrl: row.avatar_url,
+    defaultColor: row.default_color,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function toUserRoutineDTO(row: UserRoutineRow): UserRoutineDTO {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    label: row.label,
+    days: safeParseJson<number[]>(row.days_json, []),
+    startMin: row.start_min,
+    endMin: row.end_min,
+    isPublicLabel: row.is_public_label === 1,
+    enabled: row.enabled === 1,
+    createdAt: row.created_at,
+  };
+}
+
+export function toEventDTO(rawEvent: EventRow, hostName: string): EventDTO {
+  return {
+    id: rawEvent.id,
+    hostParticipantId: rawEvent.host_participant_id,
+    hostName,
+    hostUserId: rawEvent.host_user_id ?? null,
+    discordGuildId: rawEvent.discord_guild_id ?? null,
+    discordGuildName: rawEvent.discord_guild_name ?? null,
+    restrictToGuild: rawEvent.restrict_to_guild === 1,
+    title: rawEvent.title,
+    mode: rawEvent.mode,
+    status: rawEvent.status,
+    searchStart: rawEvent.search_start,
+    searchEnd: rawEvent.search_end,
+    dayStartMin: rawEvent.day_start_min,
+    dayEndMin: rawEvent.day_end_min,
+    durationMode: rawEvent.duration_mode,
+    durationValue: rawEvent.duration_value,
+    location: rawEvent.location,
+    description: rawEvent.description,
+    deadline: rawEvent.deadline,
+    viewModeOverride: rawEvent.view_mode_override,
+    confirmed: safeParseJson<ConfirmedWindow | null>(rawEvent.confirmed_json, null),
+    createdAt: rawEvent.created_at,
+    updatedAt: rawEvent.updated_at,
+  };
+}
+
+function normalizeViewerAuth(auth: string | null | undefined | ViewerAuth): ViewerAuth {
+  if (typeof auth === 'string' || auth === null || auth === undefined) {
+    return { hostToken: auth ?? null };
+  }
+  return auth;
+}
+
+function isAuthorizedHost(rawEvent: EventRow, auth: ViewerAuth): boolean {
+  if (rawEvent.host_user_id) {
+    return Boolean(auth.session && rawEvent.host_user_id === auth.session.userId);
+  }
+  return verifyHostToken(rawEvent.host_token_hash, auth.hostToken);
+}
+
+export function assertGuildAccess(rawEvent: EventRow, session: SessionPayload): void {
+  if (rawEvent.restrict_to_guild === 1 && rawEvent.discord_guild_id) {
+    const inGuild = session.guilds.some((g) => g.id === rawEvent.discord_guild_id);
+    if (!inGuild) {
+      throw new ServiceError(
+        403,
+        'GUILD_RESTRICTED',
+        'This event is restricted to members of a Discord server you are not in'
+      );
+    }
+  }
+}
+
+export async function listEventsForSession(session: SessionPayload): Promise<DashboardEventDTO[]> {
+  const repo = await getRepo();
+  const guildIds = session.guilds.map((g) => g.id);
+  const rows = await repo.listEventsForUser(session.userId, guildIds);
+
+  const items = await Promise.all(
+    rows.map(async (row) => {
+      const participants = await repo.getParticipantsByEventId(row.id);
+      const hostParticipant = participants.find((p) => p.id === row.host_participant_id);
+      const participantCount = participants.length;
+      const respondedCount = participants.filter((p) => p.status === 'responded').length;
+
+      let role: 'host' | 'joined' | 'guild' = 'guild';
+      if (row.host_user_id === session.userId) {
+        role = 'host';
+      } else if (participants.some((p) => p.discord_user_id === session.userId)) {
+        role = 'joined';
+      }
+
+      return {
+        ...toEventDTO(row, hostParticipant ? hostParticipant.name : 'Host'),
+        role,
+        participantCount,
+        respondedCount,
+      };
+    })
+  );
+
+  return items;
+}
+
+export async function createEvent(
+  input: {
+    title: string;
+    hostName?: string;
+    hostColor?: string;
+    mode: EventMode;
+    searchStart: string;
+    searchEnd: string;
+    dayStartMin?: number;
+    dayEndMin?: number;
+    durationMode: DurationMode;
+    durationValue: number;
+    location?: string;
+    description?: string;
+    deadline?: string | null;
+    discordGuildId?: string | null;
+    discordGuildName?: string | null;
+    restrictToGuild?: boolean;
+  },
+  session?: SessionPayload | null
+): Promise<{
+  eventId: string;
+  hostToken: string;
+  participantId: string;
+  participantToken: string;
+  event: EventDTO;
+}> {
+  const repo = await getRepo();
+  let resolvedHostName = (input.hostName || '').trim().slice(0, 40);
+  let resolvedHostColor = (input.hostColor || '').trim();
+  let hostUserId: string | null = null;
+  let avatarUrl: string | null = null;
+  let discordGuildId: string | null = null;
+  let discordGuildName: string | null = null;
+  let restrictToGuild = 0;
+
+  if (session) {
+    const user = await repo.getUserById(session.userId);
+    if (!user) {
+      throw new ServiceError(401, 'UNAUTHENTICATED', 'User profile not found; please sign in again');
+    }
+    hostUserId = session.userId;
+    avatarUrl = user.avatar_url;
+    if (!resolvedHostName) {
+      resolvedHostName = (user.global_name || user.username).trim().slice(0, 40);
+    }
+    if (!resolvedHostColor) {
+      resolvedHostColor = user.default_color || '';
+    }
+
+    const rawGuildId = typeof input.discordGuildId === 'string' ? input.discordGuildId.trim() : '';
+    if (rawGuildId) {
+      const matchedGuild = session.guilds.find((g) => g.id === rawGuildId);
+      if (!matchedGuild) {
+        throw new ServiceError(403, 'GUILD_RESTRICTED', 'You must be a member of the selected Discord server');
+      }
+      discordGuildId = matchedGuild.id;
+      discordGuildName =
+        typeof input.discordGuildName === 'string' && input.discordGuildName.trim()
+          ? input.discordGuildName.trim().slice(0, 100)
+          : matchedGuild.name;
+      restrictToGuild = input.restrictToGuild ? 1 : 0;
+    }
+  }
+
   const title = (input.title || '').trim().slice(0, 120);
-  const hostName = (input.hostName || '').trim().slice(0, 40);
-  if (!title || !hostName) {
+  if (!title || !resolvedHostName) {
     throw new ServiceError(400, 'MISSING_FIELDS', 'Title and host name are required');
   }
 
@@ -97,18 +280,21 @@ export async function createEvent(input: {
     throw new ServiceError(400, validation.code || 'VALIDATION_ERROR');
   }
 
-  const repo = await getRepo();
   const now = Date.now();
   const eventId = nanoid(10);
   const hostParticipantId = nanoid(10);
   const hostToken = generateToken();
   const participantToken = generateToken();
-  const hostColor = (input.hostColor || '').trim() || PRESET_COLORS[0];
+  const hostColor = resolvedHostColor || PRESET_COLORS[0];
 
   const eventRow: EventRow = {
     id: eventId,
     host_token_hash: sha256(hostToken),
     host_participant_id: hostParticipantId,
+    host_user_id: hostUserId,
+    discord_guild_id: discordGuildId,
+    discord_guild_name: discordGuildName,
+    restrict_to_guild: restrictToGuild,
     title,
     mode,
     status: 'polling',
@@ -130,41 +316,60 @@ export async function createEvent(input: {
   const hostParticipantRow: ParticipantRow = {
     id: hostParticipantId,
     event_id: eventId,
-    name: hostName,
+    name: resolvedHostName,
     color: hostColor,
     status: 'pending',
     required_by_host: 1,
     pin_hash: null,
     edit_tokens_json: JSON.stringify([sha256(participantToken)]),
     manual_busy_json: '[]',
+    discord_user_id: hostUserId,
+    avatar_url: avatarUrl,
     created_at: now,
   };
 
   await repo.insertEventAndHost(eventRow, hostParticipantRow);
 
-  return { eventId, hostToken, participantId: hostParticipantId, participantToken };
+  return {
+    eventId,
+    hostToken,
+    participantId: hostParticipantId,
+    participantToken,
+    event: toEventDTO(eventRow, resolvedHostName),
+  };
 }
 
-export async function getSanitizedEvent(
-  eventId: string,
-  tokens: { hostToken?: string | null; participantToken?: string | null } = {}
-): Promise<EventResponseDTO | null> {
-  const repo = await getRepo();
-  const rawEvent = await repo.getEventById(eventId);
-  if (!rawEvent) return null;
+async function buildSanitizedEvent(
+  repo: EventRepository,
+  rawEvent: EventRow,
+  auth: ViewerAuth
+): Promise<EventResponseDTO> {
+  const participantRows = await repo.getParticipantsByEventId(rawEvent.id);
 
-  const participantRows = await repo.getParticipantsByEventId(eventId);
-
-  const isHostViewer = verifyHostToken(rawEvent.host_token_hash, tokens.hostToken);
+  const isHostViewer = isAuthorizedHost(rawEvent, auth);
   let viewerParticipantId: string | null = null;
-  for (const p of participantRows) {
-    if (verifyParticipantToken(p.edit_tokens_json, tokens.participantToken)) {
-      viewerParticipantId = p.id;
-      break;
+
+  if (auth.session) {
+    const matchedByDiscord = participantRows.find((p) => p.discord_user_id === auth.session!.userId);
+    if (matchedByDiscord) {
+      viewerParticipantId = matchedByDiscord.id;
     }
   }
+
+  if (!viewerParticipantId) {
+    for (const p of participantRows) {
+      if (p.discord_user_id === null && verifyParticipantToken(p.edit_tokens_json, auth.participantToken)) {
+        viewerParticipantId = p.id;
+        break;
+      }
+    }
+  }
+
+  const hostParticipant = participantRows.find((p) => p.id === rawEvent.host_participant_id);
   if (!viewerParticipantId && isHostViewer) {
-    viewerParticipantId = rawEvent.host_participant_id;
+    if (!hostParticipant || hostParticipant.discord_user_id === null || hostParticipant.discord_user_id === auth.session?.userId) {
+      viewerParticipantId = rawEvent.host_participant_id;
+    }
   }
 
   const participantIds = participantRows.map((p) => p.id);
@@ -177,30 +382,7 @@ export async function getSanitizedEvent(
     rulesByParticipant.get(r.participant_id)!.push(r);
   }
 
-  const hostParticipant = participantRows.find((p) => p.id === rawEvent.host_participant_id);
-  const confirmed = safeParseJson<ConfirmedWindow | null>(rawEvent.confirmed_json, null);
-
-  const event: EventDTO = {
-    id: rawEvent.id,
-    hostParticipantId: rawEvent.host_participant_id,
-    hostName: hostParticipant ? hostParticipant.name : 'Host',
-    title: rawEvent.title,
-    mode: rawEvent.mode,
-    status: rawEvent.status,
-    searchStart: rawEvent.search_start,
-    searchEnd: rawEvent.search_end,
-    dayStartMin: rawEvent.day_start_min,
-    dayEndMin: rawEvent.day_end_min,
-    durationMode: rawEvent.duration_mode,
-    durationValue: rawEvent.duration_value,
-    location: rawEvent.location,
-    description: rawEvent.description,
-    deadline: rawEvent.deadline,
-    viewModeOverride: rawEvent.view_mode_override,
-    confirmed,
-    createdAt: rawEvent.created_at,
-    updatedAt: rawEvent.updated_at,
-  };
+  const event = toEventDTO(rawEvent, hostParticipant ? hostParticipant.name : 'Host');
 
   const participants: ParticipantDTO[] = participantRows.map((p) => {
     const isOwner = viewerParticipantId !== null && p.id === viewerParticipantId;
@@ -229,6 +411,8 @@ export async function getSanitizedEvent(
       hasPin: !!p.pin_hash,
       manualBusy: safeParseJson<string[]>(p.manual_busy_json, []),
       recurringRules,
+      discordUserId: p.discord_user_id ?? null,
+      avatarUrl: p.avatar_url ?? null,
       createdAt: p.created_at,
     };
   });
@@ -243,9 +427,32 @@ export async function getSanitizedEvent(
   };
 }
 
+export async function getSanitizedEvent(
+  eventId: string,
+  auth: ViewerAuth = {}
+): Promise<EventResponseDTO | null> {
+  const repo = await getRepo();
+  const rawEvent = await repo.getEventById(eventId);
+  if (!rawEvent) return null;
+  return buildSanitizedEvent(repo, rawEvent, auth);
+}
+
+export async function getAuthorizedEvent(eventId: string, auth: ViewerAuth): Promise<EventResponseDTO> {
+  const repo = await getRepo();
+  const rawEvent = await repo.getEventById(eventId);
+  if (!rawEvent) {
+    throw new ServiceError(404, 'EVENT_NOT_FOUND', 'Event not found');
+  }
+  if (!auth.session) {
+    throw new ServiceError(401, 'UNAUTHENTICATED', 'Sign in with Discord to view this event');
+  }
+  assertGuildAccess(rawEvent, auth.session);
+  return buildSanitizedEvent(repo, rawEvent, auth);
+}
+
 export async function updateEvent(
   eventId: string,
-  hostToken: string | null | undefined,
+  auth: string | null | undefined | ViewerAuth,
   patch: {
     title?: string;
     location?: string;
@@ -258,12 +465,16 @@ export async function updateEvent(
     durationValue?: number;
     deadline?: string | null;
     viewModeOverride?: ViewMode | null;
+    discordGuildId?: string | null;
+    discordGuildName?: string | null;
+    restrictToGuild?: boolean;
   }
 ): Promise<EventResponseDTO> {
+  const viewerAuth = normalizeViewerAuth(auth);
   const repo = await getRepo();
   const rawEvent = await repo.getEventById(eventId);
   if (!rawEvent) throw new ServiceError(404, 'EVENT_NOT_FOUND');
-  if (!verifyHostToken(rawEvent.host_token_hash, hostToken)) {
+  if (!isAuthorizedHost(rawEvent, viewerAuth)) {
     throw new ServiceError(403, 'FORBIDDEN_HOST');
   }
 
@@ -303,6 +514,32 @@ export async function updateEvent(
   const nextViewOverride =
     patch.viewModeOverride !== undefined ? patch.viewModeOverride : rawEvent.view_mode_override;
 
+  let nextGuildId = rawEvent.discord_guild_id;
+  let nextGuildName = rawEvent.discord_guild_name;
+  let nextRestrict = rawEvent.restrict_to_guild;
+
+  if (patch.discordGuildId !== undefined) {
+    const trimmedGid = typeof patch.discordGuildId === 'string' ? patch.discordGuildId.trim() : '';
+    if (!trimmedGid) {
+      nextGuildId = null;
+      nextGuildName = null;
+      nextRestrict = 0;
+    } else {
+      const matched = viewerAuth.session?.guilds.find((g) => g.id === trimmedGid);
+      if (viewerAuth.session && !matched) {
+        throw new ServiceError(403, 'GUILD_RESTRICTED', 'You must be a member of the selected Discord server');
+      }
+      nextGuildId = trimmedGid;
+      nextGuildName =
+        typeof patch.discordGuildName === 'string' && patch.discordGuildName.trim()
+          ? patch.discordGuildName.trim().slice(0, 100)
+          : matched?.name ?? rawEvent.discord_guild_name;
+      nextRestrict = patch.restrictToGuild !== undefined ? (patch.restrictToGuild ? 1 : 0) : rawEvent.restrict_to_guild;
+    }
+  } else if (patch.restrictToGuild !== undefined) {
+    nextRestrict = nextGuildId && patch.restrictToGuild ? 1 : 0;
+  }
+
   await repo.updateEventRow(eventId, {
     title: nextTitle,
     location: nextLocation,
@@ -315,29 +552,33 @@ export async function updateEvent(
     duration_value: nextDurationValue,
     deadline: nextDeadline,
     view_mode_override: nextViewOverride,
+    discord_guild_id: nextGuildId,
+    discord_guild_name: nextGuildName,
+    restrict_to_guild: nextRestrict,
     updated_at: Date.now(),
   });
 
   await repo.notifyEventUpdated(eventId);
-  return (await getSanitizedEvent(eventId, { hostToken }))!;
+  return (await getSanitizedEvent(eventId, viewerAuth))!;
 }
 
 export async function confirmEvent(
   eventId: string,
-  hostToken: string | null | undefined,
+  auth: string | null | undefined | ViewerAuth,
   keys: string[]
 ): Promise<EventResponseDTO> {
+  const viewerAuth = normalizeViewerAuth(auth);
   const repo = await getRepo();
   const rawEvent = await repo.getEventById(eventId);
   if (!rawEvent) throw new ServiceError(404, 'EVENT_NOT_FOUND');
-  if (!verifyHostToken(rawEvent.host_token_hash, hostToken)) {
+  if (!isAuthorizedHost(rawEvent, viewerAuth)) {
     throw new ServiceError(403, 'FORBIDDEN_HOST');
   }
   if (!Array.isArray(keys) || keys.length === 0) {
     throw new ServiceError(400, 'INVALID_KEYS');
   }
 
-  const fullState = (await getSanitizedEvent(eventId, { hostToken }))!;
+  const fullState = (await getSanitizedEvent(eventId, viewerAuth))!;
   const sortedKeys = [...keys];
   const firstMeta = parseCellKey(rawEvent.mode, sortedKeys[0]);
   const lastMeta = parseCellKey(rawEvent.mode, sortedKeys[sortedKeys.length - 1]);
@@ -362,35 +603,76 @@ export async function confirmEvent(
 
   await repo.updateEventConfirmed(eventId, 'confirmed', JSON.stringify(confirmed), Date.now());
   await repo.notifyEventUpdated(eventId);
-  return (await getSanitizedEvent(eventId, { hostToken }))!;
+  return (await getSanitizedEvent(eventId, viewerAuth))!;
 }
 
-export async function unlockEvent(eventId: string, hostToken: string | null | undefined): Promise<EventResponseDTO> {
+export async function unlockEvent(
+  eventId: string,
+  auth: string | null | undefined | ViewerAuth
+): Promise<EventResponseDTO> {
+  const viewerAuth = normalizeViewerAuth(auth);
   const repo = await getRepo();
   const rawEvent = await repo.getEventById(eventId);
   if (!rawEvent) throw new ServiceError(404, 'EVENT_NOT_FOUND');
-  if (!verifyHostToken(rawEvent.host_token_hash, hostToken)) {
+  if (!isAuthorizedHost(rawEvent, viewerAuth)) {
     throw new ServiceError(403, 'FORBIDDEN_HOST');
   }
 
   await repo.updateEventConfirmed(eventId, 'polling', null, Date.now());
   await repo.notifyEventUpdated(eventId);
-  return (await getSanitizedEvent(eventId, { hostToken }))!;
+  return (await getSanitizedEvent(eventId, viewerAuth))!;
+}
+
+function isUniqueConstraintError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const msg = err instanceof Error ? err.message : String(err);
+  const code = (err as { code?: unknown }).code;
+  return (
+    code === 'SQLITE_CONSTRAINT_UNIQUE' ||
+    code === '23505' ||
+    /UNIQUE constraint failed/i.test(msg) ||
+    /duplicate key value/i.test(msg)
+  );
 }
 
 export async function addParticipant(
   eventId: string,
-  input: { name: string; color?: string; pin?: string | null }
+  input: { name?: string; color?: string; pin?: string | null; applySavedRoutines?: boolean },
+  session?: SessionPayload | null
 ): Promise<{ participantId: string; participantToken: string; state: EventResponseDTO }> {
   const repo = await getRepo();
   const rawEvent = await repo.getEventById(eventId);
   if (!rawEvent) throw new ServiceError(404, 'EVENT_NOT_FOUND');
 
-  const name = (input.name || '').trim().slice(0, 40);
+  let name = (input.name || '').trim().slice(0, 40);
+  let requestedColor = (input.color || '').trim();
+  let discordUserId: string | null = null;
+  let avatarUrl: string | null = null;
+
+  if (session) {
+    assertGuildAccess(rawEvent, session);
+    const user = await repo.getUserById(session.userId);
+    if (!user) {
+      throw new ServiceError(401, 'UNAUTHENTICATED', 'User profile not found; please sign in again');
+    }
+    const existing = await repo.getParticipantByDiscordUser(eventId, session.userId);
+    if (existing) {
+      throw new ServiceError(409, 'ALREADY_JOINED', 'You have already joined this event');
+    }
+    discordUserId = session.userId;
+    avatarUrl = user.avatar_url;
+    if (!name) {
+      name = (user.global_name || user.username).trim().slice(0, 40);
+    }
+    if (!requestedColor && user.default_color) {
+      requestedColor = user.default_color;
+    }
+  }
+
   if (!name) throw new ServiceError(400, 'MISSING_NAME');
 
   const existingCount = await repo.countParticipants(eventId);
-  const color = (input.color || '').trim() || PRESET_COLORS[existingCount % PRESET_COLORS.length];
+  const color = requestedColor || PRESET_COLORS[existingCount % PRESET_COLORS.length];
   const pinTrimmed = input.pin ? input.pin.trim() : '';
   if (pinTrimmed && !/^\d{4}$/.test(pinTrimmed)) {
     throw new ServiceError(400, 'INVALID_PIN_FORMAT');
@@ -400,24 +682,65 @@ export async function addParticipant(
   const participantToken = generateToken();
   const now = Date.now();
 
-  await repo.insertParticipant({
-    id: participantId,
-    event_id: eventId,
-    name,
-    color,
-    status: 'pending',
-    required_by_host: 0,
-    pin_hash: pinTrimmed ? sha256(pinTrimmed) : null,
-    edit_tokens_json: JSON.stringify([sha256(participantToken)]),
-    manual_busy_json: '[]',
-    created_at: now,
-  });
+  try {
+    await repo.insertParticipant({
+      id: participantId,
+      event_id: eventId,
+      name,
+      color,
+      status: 'pending',
+      required_by_host: 0,
+      pin_hash: pinTrimmed ? sha256(pinTrimmed) : null,
+      edit_tokens_json: JSON.stringify([sha256(participantToken)]),
+      manual_busy_json: '[]',
+      discord_user_id: discordUserId,
+      avatar_url: avatarUrl,
+      created_at: now,
+    });
+  } catch (err) {
+    if (isUniqueConstraintError(err)) {
+      throw new ServiceError(409, 'ALREADY_JOINED', 'You have already joined this event');
+    }
+    throw err;
+  }
+
+  if (session && input.applySavedRoutines) {
+    const savedRoutines = await repo.getUserRoutines(session.userId);
+    if (savedRoutines.length > 0) {
+      const ruleRows: RuleRow[] = savedRoutines.map((r, idx) => ({
+        id: nanoid(10),
+        participant_id: participantId,
+        label: r.label,
+        days_json: r.days_json,
+        start_min: r.start_min,
+        end_min: r.end_min,
+        is_public_label: r.is_public_label,
+        enabled: r.enabled,
+        exceptions_json: '[]',
+        created_at: now + idx,
+      }));
+      await repo.updateParticipantAndRules(
+        eventId,
+        participantId,
+        {
+          name,
+          color,
+          status: 'pending',
+          required_by_host: 0,
+          manual_busy_json: '[]',
+        },
+        ruleRows,
+        now
+      );
+    }
+  }
 
   await repo.notifyEventUpdated(eventId);
+  const viewerAuth: ViewerAuth = session ? { session } : { participantToken };
   return {
     participantId,
     participantToken,
-    state: (await getSanitizedEvent(eventId, { participantToken }))!,
+    state: (await getSanitizedEvent(eventId, viewerAuth))!,
   };
 }
 
@@ -453,7 +776,7 @@ export async function rejoinParticipant(
 export async function updateParticipant(
   eventId: string,
   participantId: string,
-  tokens: { hostToken?: string | null; participantToken?: string | null },
+  auth: ViewerAuth,
   patch: {
     name?: string;
     color?: string;
@@ -467,12 +790,22 @@ export async function updateParticipant(
   const rawEvent = await repo.getEventById(eventId);
   if (!rawEvent) throw new ServiceError(404, 'EVENT_NOT_FOUND');
 
+  if (auth.session) {
+    assertGuildAccess(rawEvent, auth.session);
+  }
+
   const pRow = await repo.getParticipantById(eventId, participantId);
   if (!pRow) throw new ServiceError(404, 'PARTICIPANT_NOT_FOUND');
 
-  const isHostViewer = verifyHostToken(rawEvent.host_token_hash, tokens.hostToken);
+  const isHostViewer = isAuthorizedHost(rawEvent, auth);
+  const isOwnerByDiscord = Boolean(
+    auth.session && pRow.discord_user_id !== null && pRow.discord_user_id === auth.session.userId
+  );
+  const isOwnerByLegacyToken =
+    pRow.discord_user_id === null && verifyParticipantToken(pRow.edit_tokens_json, auth.participantToken);
   const isSelf =
-    verifyParticipantToken(pRow.edit_tokens_json, tokens.participantToken) ||
+    isOwnerByDiscord ||
+    isOwnerByLegacyToken ||
     (isHostViewer && participantId === rawEvent.host_participant_id);
 
   if (patch.requiredByHost !== undefined && !isHostViewer) {
@@ -543,18 +876,19 @@ export async function updateParticipant(
   );
 
   await repo.notifyEventUpdated(eventId);
-  return (await getSanitizedEvent(eventId, tokens))!;
+  return (await getSanitizedEvent(eventId, auth))!;
 }
 
 export async function removeParticipant(
   eventId: string,
-  hostToken: string | null | undefined,
+  auth: string | null | undefined | ViewerAuth,
   participantId: string
 ): Promise<EventResponseDTO> {
+  const viewerAuth = normalizeViewerAuth(auth);
   const repo = await getRepo();
   const rawEvent = await repo.getEventById(eventId);
   if (!rawEvent) throw new ServiceError(404, 'EVENT_NOT_FOUND');
-  if (!verifyHostToken(rawEvent.host_token_hash, hostToken)) {
+  if (!isAuthorizedHost(rawEvent, viewerAuth)) {
     throw new ServiceError(403, 'FORBIDDEN_HOST');
   }
   if (participantId === rawEvent.host_participant_id) {
@@ -563,5 +897,5 @@ export async function removeParticipant(
 
   await repo.deleteParticipant(eventId, participantId, Date.now());
   await repo.notifyEventUpdated(eventId);
-  return (await getSanitizedEvent(eventId, { hostToken }))!;
+  return (await getSanitizedEvent(eventId, viewerAuth))!;
 }

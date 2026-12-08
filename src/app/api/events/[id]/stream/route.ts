@@ -1,14 +1,16 @@
 import { subscribeEvent } from '@/lib/server/bus';
-import { getSanitizedEvent } from '@/lib/server/eventService';
+import { getAuthorizedEvent } from '@/lib/server/eventService';
+import { handleRouteError, readAuthContext } from '@/lib/server/http';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function GET(req: Request, context: { params: Promise<{ id: string }> }) {
   const { id } = await context.params;
-  const exists = await getSanitizedEvent(id);
-  if (!exists) {
-    return new Response('Not found', { status: 404 });
+  try {
+    await getAuthorizedEvent(id, readAuthContext(req));
+  } catch (err) {
+    return handleRouteError(err);
   }
 
   const encoder = new TextEncoder();

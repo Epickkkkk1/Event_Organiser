@@ -1,14 +1,17 @@
 'use client';
 
-import { AlertTriangle, ArrowLeft, Calendar, Clock, Link2, MapPin, Pencil } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Calendar, Clock, Link2, Lock, MapPin, Pencil, Server } from 'lucide-react';
 import Link from 'next/link';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { UserAvatar } from '@/components/UserAvatar';
 import { Badge, Button, Card } from '@/components/ui';
 import { formatDateSpan, formatDeadline, formatMinutes } from '@/lib/dates';
 import type { EventDTO } from '@/lib/types';
 
 interface TopBarProps {
   event: EventDTO;
+  hostAvatarUrl?: string | null;
+  hostColor?: string | null;
   isHost: boolean;
   onShareLink: () => void;
   onOpenEdit: () => void;
@@ -16,6 +19,8 @@ interface TopBarProps {
 
 export function TopBar({
   event,
+  hostAvatarUrl,
+  hostColor,
   isHost,
   onShareLink,
   onOpenEdit,
@@ -85,7 +90,7 @@ export function TopBar({
         </div>
       </div>
 
-      <div className="space-y-1">
+      <div className="space-y-1.5">
         <div className="flex flex-wrap items-center gap-2">
           <h1 className="text-lg sm:text-xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
             {event.title}
@@ -93,12 +98,30 @@ export function TopBar({
           <Badge tone={event.status === 'confirmed' ? 'success' : 'brand'}>
             {event.status === 'confirmed' ? t('statusConfirmed') : t('statusPolling')}
           </Badge>
+          {event.discordGuildName ? (
+            <Badge tone="neutral">
+              {event.restrictToGuild ? (
+                <Lock className="h-3 w-3" aria-hidden="true" />
+              ) : (
+                <Server className="h-3 w-3" aria-hidden="true" />
+              )}
+              <span>{event.discordGuildName}</span>
+            </Badge>
+          ) : null}
         </div>
-        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-          {t('hostedBy')}{' '}
-          <span className="font-semibold text-slate-900 dark:text-slate-100">{event.hostName}</span>
-          {event.description ? ` · ${event.description}` : ''}
-        </p>
+        <div className="flex flex-wrap items-center gap-1.5 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+          <span>{t('hostedBy')}</span>
+          <span className="inline-flex items-center gap-1.5 font-semibold text-slate-900 dark:text-slate-100">
+            <UserAvatar
+              avatarUrl={hostAvatarUrl}
+              name={event.hostName}
+              color={hostColor}
+              size="xs"
+            />
+            <span>{event.hostName}</span>
+          </span>
+          {event.description ? <span>· {event.description}</span> : null}
+        </div>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">

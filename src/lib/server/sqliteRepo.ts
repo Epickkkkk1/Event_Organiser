@@ -1,6 +1,6 @@
 import { emitEventUpdated } from './bus';
 import { getDb, toPlain, toPlainAll } from './db';
-import type { EventRepository, EventRow, ParticipantRow, RuleRow } from './repoTypes';
+import type { EventRepository, EventRow, ParticipantRow, RuleRow, UserRoutineRow, UserRow } from './repoTypes';
 
 const sqliteRepo: EventRepository = {
   async insertEventAndHost(eventRow, hostParticipantRow) {
@@ -9,15 +9,21 @@ const sqliteRepo: EventRepository = {
     try {
       db.prepare(
         `INSERT INTO events (
-          id, host_token_hash, host_participant_id, title, mode, status,
+          id, host_token_hash, host_participant_id,
+          host_user_id, discord_guild_id, discord_guild_name, restrict_to_guild,
+          title, mode, status,
           search_start, search_end, day_start_min, day_end_min,
           duration_mode, duration_value, location, description, deadline,
           view_mode_override, confirmed_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         eventRow.id,
         eventRow.host_token_hash,
         eventRow.host_participant_id,
+        eventRow.host_user_id,
+        eventRow.discord_guild_id,
+        eventRow.discord_guild_name,
+        eventRow.restrict_to_guild,
         eventRow.title,
         eventRow.mode,
         eventRow.status,
@@ -39,8 +45,8 @@ const sqliteRepo: EventRepository = {
       db.prepare(
         `INSERT INTO participants (
           id, event_id, name, color, status, required_by_host,
-          pin_hash, edit_tokens_json, manual_busy_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          pin_hash, edit_tokens_json, manual_busy_json, discord_user_id, avatar_url, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         hostParticipantRow.id,
         hostParticipantRow.event_id,
@@ -51,6 +57,8 @@ const sqliteRepo: EventRepository = {
         hostParticipantRow.pin_hash,
         hostParticipantRow.edit_tokens_json,
         hostParticipantRow.manual_busy_json,
+        hostParticipantRow.discord_user_id,
+        hostParticipantRow.avatar_url,
         hostParticipantRow.created_at
       );
 
@@ -84,6 +92,15 @@ const sqliteRepo: EventRepository = {
     );
   },
 
+  async getParticipantByDiscordUser(eventId, discordUserId) {
+    const db = getDb();
+    return toPlain(
+      db
+        .prepare('SELECT * FROM participants WHERE event_id = ? AND discord_user_id = ?')
+        .get(eventId, discordUserId) as ParticipantRow | undefined
+    );
+  },
+
   async getRulesByParticipantIds(participantIds) {
     if (participantIds.length === 0) return [];
     const db = getDb();
@@ -105,15 +122,20 @@ const sqliteRepo: EventRepository = {
 
   async updateEventRow(eventId, fields) {
     const db = getDb();
-    db.prepare(
-      `UPDATE events SET
-        title = ?, location = ?, description = ?,
-        search_start = ?, search_end = ?,
-        day_start_min = ?, day_end_min = ?,
-        duration_mode = ?, duration_value = ?,
-        deadline = ?, view_mode_override = ?, updated_at = ?
-       WHERE id = ?`
-    ).run(
+    const sets = [
+      'title = ?',
+      'location = ?',
+      'description = ?',
+      'search_start = ?',
+      'search_end = ?',
+      'day_start_min = ?',
+      'day_end_min = ?',
+      'duration_mode = ?',
+      'duration_value = ?',
+      'deadline = ?',
+      'view_mode_override = ?',
+    ];
+    const params: Array<string | number | null> = [
       fields.title,
       fields.location,
       fields.description,
@@ -125,9 +147,23 @@ const sqliteRepo: EventRepository = {
       fields.duration_value,
       fields.deadline,
       fields.view_mode_override,
-      fields.updated_at,
-      eventId
-    );
+    ];
+    if (fields.discord_guild_id !== undefined) {
+      sets.push('discord_guild_id = ?');
+      params.push(fields.discord_guild_id);
+    }
+    if (fields.discord_guild_name !== undefined) {
+      sets.push('discord_guild_name = ?');
+      params.push(fields.discord_guild_name);
+    }
+    if (fields.restrict_to_guild !== undefined) {
+      sets.push('restrict_to_guild = ?');
+      params.push(fields.restrict_to_guild);
+    }
+    sets.push('updated_at = ?');
+    params.push(fields.updated_at, eventId);
+
+    db.prepare(`UPDATE events SET ${sets.join(', ')} WHERE id = ?`).run(...params);
   },
 
   async updateEventConfirmed(eventId, status, confirmedJson, updatedAt) {
@@ -145,8 +181,8 @@ const sqliteRepo: EventRepository = {
     db.prepare(
       `INSERT INTO participants (
         id, event_id, name, color, status, required_by_host,
-        pin_hash, edit_tokens_json, manual_busy_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        pin_hash, edit_tokens_json, manual_busy_json, discord_user_id, avatar_url, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     ).run(
       row.id,
       row.event_id,
@@ -157,6 +193,8 @@ const sqliteRepo: EventRepository = {
       row.pin_hash,
       row.edit_tokens_json,
       row.manual_busy_json,
+      row.discord_user_id,
+      row.avatar_url,
       row.created_at
     );
   },
@@ -223,6 +261,113 @@ const sqliteRepo: EventRepository = {
 
   async notifyEventUpdated(eventId) {
     emitEventUpdated(eventId);
+  },
+
+  async upsertUser(user) {
+    const db = getDb();
+    const now = user.updated_at ?? Date.now();
+    const createdAt = user.created_at ?? now;
+    const hasDefaultColor = user.default_color !== undefined;
+
+    db.prepare(
+      `INSERT INTO users (id, username, global_name, avatar_url, default_color, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET
+         username = excluded.username,
+         global_name = excluded.global_name,
+         avatar_url = excluded.avatar_url,
+         default_color = CASE WHEN ? THEN excluded.default_color ELSE users.default_color END,
+         updated_at = excluded.updated_at`
+    ).run(
+      user.id,
+      user.username,
+      user.global_name,
+      user.avatar_url,
+      user.default_color ?? null,
+      createdAt,
+      now,
+      hasDefaultColor ? 1 : 0
+    );
+
+    return toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as unknown as UserRow | undefined)!;
+  },
+
+  async getUserById(userId) {
+    const db = getDb();
+    return toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(userId) as UserRow | undefined);
+  },
+
+  async updateUserDefaultColor(userId, defaultColor, updatedAt) {
+    const db = getDb();
+    db.prepare('UPDATE users SET default_color = ?, updated_at = ? WHERE id = ?').run(
+      defaultColor,
+      updatedAt ?? Date.now(),
+      userId
+    );
+  },
+
+  async getUserRoutines(userId) {
+    const db = getDb();
+    return toPlainAll(
+      db
+        .prepare('SELECT * FROM user_routines WHERE user_id = ? ORDER BY created_at ASC')
+        .all(userId) as unknown as UserRoutineRow[]
+    );
+  },
+
+  async replaceUserRoutines(userId, routines) {
+    const db = getDb();
+    db.exec('BEGIN');
+    try {
+      db.prepare('DELETE FROM user_routines WHERE user_id = ?').run(userId);
+      const insertRoutine = db.prepare(
+        `INSERT INTO user_routines (
+          id, user_id, label, days_json, start_min, end_min, is_public_label, enabled, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      );
+      for (const r of routines) {
+        insertRoutine.run(
+          r.id,
+          userId,
+          r.label,
+          r.days_json,
+          r.start_min,
+          r.end_min,
+          r.is_public_label,
+          r.enabled,
+          r.created_at
+        );
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+
+    return toPlainAll(
+      db
+        .prepare('SELECT * FROM user_routines WHERE user_id = ? ORDER BY created_at ASC')
+        .all(userId) as unknown as UserRoutineRow[]
+    );
+  },
+
+  async listEventsForUser(userId, guildIds) {
+    const db = getDb();
+    const uniqueGuilds = [...new Set(guildIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    const guildClause =
+      uniqueGuilds.length > 0 ? `OR e.discord_guild_id IN (${uniqueGuilds.map(() => '?').join(',')})` : '';
+    const rows = db
+      .prepare(
+        `SELECT DISTINCT e.*
+         FROM events e
+         LEFT JOIN participants p ON p.event_id = e.id AND p.discord_user_id = ?
+         WHERE e.host_user_id = ?
+            OR p.id IS NOT NULL
+            ${guildClause}
+         ORDER BY e.updated_at DESC`
+      )
+      .all(userId, userId, ...uniqueGuilds) as unknown as EventRow[];
+    return toPlainAll(rows);
   },
 };
 
