@@ -1,6 +1,6 @@
 'use client';
 
-import { CalendarDays, Clock, Lock, Plus, Server } from 'lucide-react';
+import { CalendarDays, Clock, Hash, Lock, Plus, Send, Server } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
@@ -22,6 +22,7 @@ import {
 import { PRESET_COLORS } from '@/lib/colors';
 import { validateEventDatesAndDuration } from '@/lib/consensus';
 import { addDays, diffDays, formatMinutes, getTodayDateStr } from '@/lib/dates';
+import type { DiscordGuildChannels, DiscordGuildsResponse } from '@/lib/discordFormat';
 import type { DurationMode, EventMode } from '@/lib/types';
 
 const INPUT_CLASS =
@@ -42,6 +43,10 @@ export function CreateEventForm() {
   const [colorInitialized, setColorInitialized] = useState(false);
   const [discordGuildId, setDiscordGuildId] = useState('');
   const [restrictToGuild, setRestrictToGuild] = useState(false);
+  const [discordChannelId, setDiscordChannelId] = useState('');
+  const [announceOnCreate, setAnnounceOnCreate] = useState(true);
+  const [botConfigured, setBotConfigured] = useState<boolean | null>(null);
+  const [botGuilds, setBotGuilds] = useState<DiscordGuildChannels[]>([]);
   const [location, setLocation] = useState('');
   const [description, setDescription] = useState('');
   const [searchStart, setSearchStart] = useState(() => addDays(today, 3));
@@ -60,6 +65,28 @@ export function CreateEventForm() {
       setColorInitialized(true);
     }
   }, [user?.defaultColor, colorInitialized]);
+
+  useEffect(() => {
+    if (!user) {
+      setBotConfigured(null);
+      setBotGuilds([]);
+      return;
+    }
+    let cancelled = false;
+    fetch('/api/discord/guilds', { credentials: 'include', cache: 'no-store' })
+      .then((res) => (res.ok ? (res.json() as Promise<DiscordGuildsResponse>) : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        setBotConfigured(Boolean(data.botConfigured));
+        setBotGuilds(Array.isArray(data.guilds) ? data.guilds : []);
+      })
+      .catch(() => {
+        if (!cancelled) setBotConfigured(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [user?.id]);
 
   const handleModeChange = (nextMode: EventMode) => {
     setMode(nextMode);
@@ -99,6 +126,8 @@ export function CreateEventForm() {
   };
 
   const selectedGuild = guilds.find((g) => g.id === discordGuildId) || null;
+  const selectedBotGuild = botGuilds.find((g) => g.id === discordGuildId) || null;
+  const availableTextChannels = selectedBotGuild?.textChannels || [];
   const hostDisplayName = user?.globalName || user?.username || '';
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -153,6 +182,7 @@ export function CreateEventForm() {
           discordGuildId: selectedGuild ? selectedGuild.id : null,
           discordGuildName: selectedGuild ? selectedGuild.name : null,
           restrictToGuild: selectedGuild ? restrictToGuild : false,
+          discordChannelId: selectedGuild && discordChannelId ? discordChannelId : null,
         }),
       });
       const data = await res.json();
@@ -160,6 +190,15 @@ export function CreateEventForm() {
         setErrorMsg(data.message || t('toastActionFailed'));
         setSubmitting(false);
         return;
+      }
+
+      if (botConfigured && selectedGuild && discordChannelId && announceOnCreate) {
+        await fetch(`/api/events/${data.eventId}/discord/announce`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
+          body: JSON.stringify({ channelId: discordChannelId }),
+        }).catch(() => null);
       }
 
       router.push(`/e/${data.eventId}`);
@@ -334,6 +373,7 @@ export function CreateEventForm() {
                   onChange={(e) => {
                     const nextId = e.target.value;
                     setDiscordGuildId(nextId);
+                    setDiscordChannelId('');
                     if (!nextId) setRestrictToGuild(false);
                   }}
                   className={INPUT_CLASS}
@@ -348,23 +388,78 @@ export function CreateEventForm() {
               </label>
 
               {selectedGuild ? (
-                <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={restrictToGuild}
-                    onChange={(e) => setRestrictToGuild(e.target.checked)}
-                    className="mt-0.5 h-4 w-4 rounded accent-brand-700 dark:accent-teal-500 cursor-pointer"
-                  />
-                  <div className="space-y-0.5">
-                    <span className="inline-flex items-center gap-1 font-semibold text-slate-900 dark:text-slate-100">
-                      <Lock className="h-3 w-3 text-brand-700 dark:text-teal-400" aria-hidden="true" />
-                      <span>{t('restrictToGuildLabel')}</span>
-                    </span>
-                    <p className="text-slate-500 dark:text-slate-400">
-                      {t('restrictToGuildHint')}
+                <div className="space-y-2.5">
+                  <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                    <input
+                      type="checkbox"
+                      checked={restrictToGuild}
+                      onChange={(e) => setRestrictToGuild(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 rounded accent-brand-700 dark:accent-teal-500 cursor-pointer"
+                    />
+                    <div className="space-y-0.5">
+                      <span className="inline-flex items-center gap-1 font-semibold text-slate-900 dark:text-slate-100">
+                        <Lock className="h-3 w-3 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                        <span>{t('restrictToGuildLabel')}</span>
+                      </span>
+                      <p className="text-slate-500 dark:text-slate-400">
+                        {t('restrictToGuildHint')}
+                      </p>
+                    </div>
+                  </label>
+
+                  {botConfigured === true && selectedBotGuild ? (
+                    <div className="space-y-2 pt-1 border-t border-slate-200/80 dark:border-[#242e3d]">
+                      <label className="block space-y-1.5">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          <Hash className="h-3.5 w-3.5 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                          <span>{t('discordChannelLabel')}</span>
+                        </span>
+                        <select
+                          value={discordChannelId}
+                          onChange={(e) => setDiscordChannelId(e.target.value)}
+                          className={INPUT_CLASS}
+                        >
+                          <option value="">{t('discordChannelNone')}</option>
+                          {availableTextChannels.map((ch) => (
+                            <option key={ch.id} value={ch.id}>
+                              #{ch.name}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      {discordChannelId ? (
+                        <label className="flex items-start gap-2.5 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                          <input
+                            type="checkbox"
+                            checked={announceOnCreate}
+                            onChange={(e) => setAnnounceOnCreate(e.target.checked)}
+                            className="mt-0.5 h-4 w-4 rounded accent-brand-700 dark:accent-teal-500 cursor-pointer"
+                          />
+                          <div className="space-y-0.5">
+                            <span className="inline-flex items-center gap-1 font-semibold text-slate-900 dark:text-slate-100">
+                              <Send className="h-3 w-3 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                              <span>{t('announceOnCreateLabel')}</span>
+                            </span>
+                            <p className="text-slate-500 dark:text-slate-400">
+                              {t('announceOnCreateHint')}
+                            </p>
+                          </div>
+                        </label>
+                      ) : null}
+                    </div>
+                  ) : botConfigured === true && !selectedBotGuild ? (
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/80 dark:border-[#242e3d]">
+                      {t('discordBotNotInGuildNote')}
                     </p>
-                  </div>
-                </label>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {botConfigured === false ? (
+                <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                  {t('discordBotNotConfiguredNote')}
+                </p>
               ) : null}
             </div>
 

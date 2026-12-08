@@ -1,16 +1,18 @@
 'use client';
 
-import { X } from 'lucide-react';
+import { Hash, Lock, Server, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { useAuth } from '@/components/AuthProvider';
 import { DatePicker, DateTimePicker } from '@/components/DatePicker';
 import { Button, Card } from '@/components/ui';
 import { validateEventDatesAndDuration } from '@/lib/consensus';
 import { diffDays, formatMinutes } from '@/lib/dates';
-import type { DurationMode, EventDTO } from '@/lib/types';
+import type { DiscordGuildChannels, DiscordGuildsResponse, EventWithDiscord } from '@/lib/discordFormat';
+import type { DurationMode } from '@/lib/types';
 
 interface EditEventModalProps {
-  event: EventDTO;
+  event: EventWithDiscord;
   onClose: () => void;
   onSave: (patch: {
     title: string;
@@ -23,6 +25,10 @@ interface EditEventModalProps {
     durationMode: DurationMode;
     durationValue: number;
     deadline: string | null;
+    discordGuildId?: string | null;
+    discordGuildName?: string | null;
+    restrictToGuild?: boolean;
+    discordChannelId?: string | null;
   }) => Promise<void>;
   onToast: (msg: string, tone?: 'info' | 'success' | 'warning') => void;
 }
@@ -37,6 +43,7 @@ export function EditEventModal({
   onToast,
 }: EditEventModalProps) {
   const { lang, t } = useAppPreferences();
+  const { guilds } = useAuth();
   const [title, setTitle] = useState(event.title);
   const [location, setLocation] = useState(event.location);
   const [description, setDescription] = useState(event.description);
@@ -47,6 +54,11 @@ export function EditEventModal({
   const [durationMode, setDurationMode] = useState<DurationMode>(event.durationMode);
   const [durationValue, setDurationValue] = useState(event.durationValue);
   const [deadline, setDeadline] = useState(event.deadline || '');
+  const [discordGuildId, setDiscordGuildId] = useState(event.discordGuildId || '');
+  const [restrictToGuild, setRestrictToGuild] = useState(event.restrictToGuild);
+  const [discordChannelId, setDiscordChannelId] = useState(event.discordChannelId || '');
+  const [botConfigured, setBotConfigured] = useState<boolean | null>(null);
+  const [botGuilds, setBotGuilds] = useState<DiscordGuildChannels[]>([]);
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
@@ -56,6 +68,40 @@ export function EditEventModal({
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
   }, [onClose]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/discord/guilds', { credentials: 'include', cache: 'no-store' })
+      .then((res) => (res.ok ? (res.json() as Promise<DiscordGuildsResponse>) : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        setBotConfigured(Boolean(data.botConfigured));
+        setBotGuilds(Array.isArray(data.guilds) ? data.guilds : []);
+      })
+      .catch(() => {
+        if (!cancelled) setBotConfigured(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const guildOptions =
+    event.discordGuildId && !guilds.some((g) => g.id === event.discordGuildId)
+      ? [
+          {
+            id: event.discordGuildId,
+            name: event.discordGuildName || event.discordGuildId,
+            icon: null,
+            permissions: '0',
+          },
+          ...guilds,
+        ]
+      : guilds;
+
+  const selectedGuild = guildOptions.find((g) => g.id === discordGuildId) || null;
+  const selectedBotGuild = botGuilds.find((g) => g.id === discordGuildId) || null;
+  const availableTextChannels = selectedBotGuild?.textChannels || [];
 
   const maxDays = Math.max(1, diffDays(searchStart, searchEnd) + 1);
   const maxSlots = Math.max(1, Math.floor((dayEndMin - dayStartMin) / 30));
@@ -123,6 +169,10 @@ export function EditEventModal({
       durationMode,
       durationValue: event.mode === 'dateOnly' ? Math.min(durationValue, maxDays) : durationValue,
       deadline: deadline.trim() || null,
+      discordGuildId: selectedGuild ? selectedGuild.id : null,
+      discordGuildName: selectedGuild ? selectedGuild.name : null,
+      restrictToGuild: selectedGuild ? restrictToGuild : false,
+      discordChannelId: selectedGuild && discordChannelId ? discordChannelId : null,
     });
     setSaving(false);
   };
@@ -299,6 +349,80 @@ export function EditEventModal({
               lang={lang}
               ariaLabel={t('deadlineFieldLabel')}
             />
+          </div>
+
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-[#242e3d] dark:bg-[#131922]">
+            <label className="block space-y-1">
+              <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                <Server className="h-3.5 w-3.5 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                <span>{t('discordGuildLabel')}</span>
+              </span>
+              <select
+                value={discordGuildId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setDiscordGuildId(nextId);
+                  if (nextId !== discordGuildId) setDiscordChannelId('');
+                  if (!nextId) setRestrictToGuild(false);
+                }}
+                className={INPUT_CLASS}
+              >
+                <option value="">{t('discordGuildNone')}</option>
+                {guildOptions.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            {selectedGuild ? (
+              <div className="space-y-2">
+                <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={restrictToGuild}
+                    onChange={(e) => setRestrictToGuild(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded accent-brand-700 dark:accent-teal-500 cursor-pointer"
+                  />
+                  <span className="inline-flex items-center gap-1 font-medium text-slate-900 dark:text-slate-100">
+                    <Lock className="h-3 w-3 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                    <span>{t('restrictToGuildLabel')}</span>
+                  </span>
+                </label>
+
+                {botConfigured === true && selectedBotGuild ? (
+                  <label className="block space-y-1 pt-1 border-t border-slate-200/80 dark:border-[#242e3d]">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                      <Hash className="h-3.5 w-3.5 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                      <span>{t('discordChannelLabel')}</span>
+                    </span>
+                    <select
+                      value={discordChannelId}
+                      onChange={(e) => setDiscordChannelId(e.target.value)}
+                      className={INPUT_CLASS}
+                    >
+                      <option value="">{t('discordChannelNone')}</option>
+                      {availableTextChannels.map((ch) => (
+                        <option key={ch.id} value={ch.id}>
+                          #{ch.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : botConfigured === true && !selectedBotGuild ? (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/80 dark:border-[#242e3d]">
+                    {t('discordBotNotInGuildNote')}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            {botConfigured === false ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t('discordBotNotConfiguredNote')}
+              </p>
+            ) : null}
           </div>
 
           <div className="flex justify-end gap-2 pt-3 border-t border-slate-200 dark:border-[#242e3d]">

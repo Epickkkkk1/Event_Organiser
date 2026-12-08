@@ -1,12 +1,13 @@
 'use client';
 
-import { X } from 'lucide-react';
+import { AtSign, Check, X } from 'lucide-react';
 import { useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { UserAvatar } from '@/components/UserAvatar';
 import { Alert, Badge, Button, cx } from '@/components/ui';
 import { getVisibleRuleLabel, summarizeManualRanges, summarizeRuleExceptions } from '@/lib/consensus';
 import { formatMinutes, getDayNames } from '@/lib/dates';
+import { formatPendingMentions } from '@/lib/discordFormat';
 import type { ConsensusMatch, EventDTO, ParticipantDTO } from '@/lib/types';
 
 interface ParticipantsTabProps {
@@ -46,10 +47,24 @@ export function ParticipantsTab({
 }: ParticipantsTabProps) {
   const { lang, t } = useAppPreferences();
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [copiedMentions, setCopiedMentions] = useState(false);
   const responded = participants.filter((p) => p.status === 'responded');
   const pending = participants.filter((p) => p.status === 'pending');
+  const pendingMentionsText = formatPendingMentions(participants);
+  const pendingMentionCount = pending.filter((p) => Boolean(p.discordUserId)).length;
   const hasLocalOverrides = !isHost && Object.keys(localRequiredOverrides).length > 0;
   const dayNames = getDayNames(lang);
+
+  const handleCopyPendingMentions = async () => {
+    if (!pendingMentionsText) return;
+    try {
+      await navigator.clipboard.writeText(pendingMentionsText);
+    } catch {
+      // ignore clipboard restrictions
+    }
+    setCopiedMentions(true);
+    setTimeout(() => setCopiedMentions(false), 2000);
+  };
 
   const isRequired = (p: ParticipantDTO): boolean => {
     if (isHost) return p.requiredByHost;
@@ -251,12 +266,33 @@ export function ParticipantsTab({
       </div>
 
       <div className="space-y-2 pt-2.5 border-t border-slate-200 dark:border-[#242e3d]">
-        <div className="flex items-center justify-between text-xs">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
           <span className="font-semibold text-slate-900 dark:text-slate-100">
             {t('wantToJoinHeader', { n: pending.length })}
           </span>
           <span className="text-slate-500 dark:text-slate-400">{t('notCountedYet')}</span>
         </div>
+
+        {isHost && pendingMentionsText ? (
+          <Button
+            variant="secondary"
+            size="sm"
+            block
+            onClick={handleCopyPendingMentions}
+            className="min-h-[36px]"
+          >
+            {copiedMentions ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+            ) : (
+              <AtSign className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span>
+              {copiedMentions
+                ? t('copiedMentionsLabel', { n: pendingMentionCount })
+                : t('copyPendingMentionsBtn')}
+            </span>
+          </Button>
+        ) : null}
 
         {pending.length > 0 && (
           <div className="space-y-1.5">
