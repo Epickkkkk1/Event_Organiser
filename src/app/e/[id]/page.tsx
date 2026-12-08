@@ -1,6 +1,5 @@
 import type { Metadata } from 'next';
 import { notFound } from 'next/navigation';
-import type { ComponentType } from 'react';
 import { EventWorkspace } from '@/components/EventWorkspace';
 import { formatDateSpan } from '@/lib/dates';
 import { getSessionFromCookies } from '@/lib/server/auth';
@@ -14,12 +13,6 @@ import type { EventResponseDTO } from '@/lib/types';
 export const dynamic = 'force-dynamic';
 
 type InitialErrorCode = 'UNAUTHENTICATED' | 'GUILD_RESTRICTED' | 'NOT_FOUND' | null;
-
-const Workspace = EventWorkspace as unknown as ComponentType<{
-  eventId: string;
-  initialData: EventResponseDTO | null;
-  initialErrorCode?: InitialErrorCode;
-}>;
 
 export async function generateMetadata({ params }: { params: Promise<{ id: string }> }): Promise<Metadata> {
   const { id } = await params;
@@ -88,7 +81,7 @@ export default async function EventPage({ params }: { params: Promise<{ id: stri
   }
 
   return (
-    <Workspace
+    <EventWorkspace
       eventId={id}
       initialData={initialData}
       initialErrorCode={initialErrorCode}
