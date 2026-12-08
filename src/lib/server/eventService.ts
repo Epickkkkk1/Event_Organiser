@@ -111,6 +111,10 @@ export function toEventDTO(rawEvent: EventRow, hostName: string): EventDTO {
     discordGuildId: rawEvent.discord_guild_id ?? null,
     discordGuildName: rawEvent.discord_guild_name ?? null,
     restrictToGuild: rawEvent.restrict_to_guild === 1,
+    discordChannelId: rawEvent.discord_channel_id ?? null,
+    discordAnnouncementMessageId: rawEvent.discord_announcement_message_id ?? null,
+    discordScheduledEventId: rawEvent.discord_scheduled_event_id ?? null,
+    discordEventUrl: rawEvent.discord_event_url ?? null,
     title: rawEvent.title,
     mode: rawEvent.mode,
     status: rawEvent.status,
@@ -142,6 +146,58 @@ function isAuthorizedHost(rawEvent: EventRow, auth: ViewerAuth): boolean {
     return Boolean(auth.session && rawEvent.host_user_id === auth.session.userId);
   }
   return verifyHostToken(rawEvent.host_token_hash, auth.hostToken);
+}
+
+export async function getAuthorizedHostEvent(
+  eventId: string,
+  auth: ViewerAuth
+): Promise<EventResponseDTO> {
+  const repo = await getRepo();
+  const rawEvent = await repo.getEventById(eventId);
+  if (!rawEvent) {
+    throw new ServiceError(404, 'EVENT_NOT_FOUND', 'Event not found');
+  }
+  if (!isAuthorizedHost(rawEvent, auth)) {
+    throw new ServiceError(403, 'FORBIDDEN_HOST', 'Only the event host can perform this action');
+  }
+  return buildSanitizedEvent(repo, rawEvent, auth);
+}
+
+export async function updateEventDiscordMetadata(
+  eventId: string,
+  auth: ViewerAuth,
+  patch: {
+    discordGuildId?: string | null;
+    discordGuildName?: string | null;
+    discordChannelId?: string | null;
+    discordAnnouncementMessageId?: string | null;
+    discordScheduledEventId?: string | null;
+    discordEventUrl?: string | null;
+  }
+): Promise<EventResponseDTO> {
+  const repo = await getRepo();
+  const rawEvent = await repo.getEventById(eventId);
+  if (!rawEvent) {
+    throw new ServiceError(404, 'EVENT_NOT_FOUND', 'Event not found');
+  }
+  if (!isAuthorizedHost(rawEvent, auth)) {
+    throw new ServiceError(403, 'FORBIDDEN_HOST', 'Only the event host can perform this action');
+  }
+
+  await repo.updateEventDiscordMeta(
+    eventId,
+    {
+      discord_guild_id: patch.discordGuildId,
+      discord_guild_name: patch.discordGuildName,
+      discord_channel_id: patch.discordChannelId,
+      discord_announcement_message_id: patch.discordAnnouncementMessageId,
+      discord_scheduled_event_id: patch.discordScheduledEventId,
+      discord_event_url: patch.discordEventUrl,
+    },
+    Date.now()
+  );
+  await repo.notifyEventUpdated(eventId);
+  return (await getSanitizedEvent(eventId, auth))!;
 }
 
 export function assertGuildAccess(rawEvent: EventRow, session: SessionPayload): void {
@@ -206,6 +262,7 @@ export async function createEvent(
     discordGuildId?: string | null;
     discordGuildName?: string | null;
     restrictToGuild?: boolean;
+    discordChannelId?: string | null;
   },
   session?: SessionPayload | null
 ): Promise<{
@@ -223,6 +280,7 @@ export async function createEvent(
   let discordGuildId: string | null = null;
   let discordGuildName: string | null = null;
   let restrictToGuild = 0;
+  let discordChannelId: string | null = null;
 
   if (session) {
     const user = await repo.getUserById(session.userId);
@@ -250,6 +308,8 @@ export async function createEvent(
           ? input.discordGuildName.trim().slice(0, 100)
           : matchedGuild.name;
       restrictToGuild = input.restrictToGuild ? 1 : 0;
+      const rawChannelId = typeof input.discordChannelId === 'string' ? input.discordChannelId.trim() : '';
+      discordChannelId = rawChannelId || null;
     }
   }
 
@@ -295,6 +355,10 @@ export async function createEvent(
     discord_guild_id: discordGuildId,
     discord_guild_name: discordGuildName,
     restrict_to_guild: restrictToGuild,
+    discord_channel_id: discordChannelId,
+    discord_announcement_message_id: null,
+    discord_scheduled_event_id: null,
+    discord_event_url: null,
     title,
     mode,
     status: 'polling',
@@ -468,6 +532,7 @@ export async function updateEvent(
     discordGuildId?: string | null;
     discordGuildName?: string | null;
     restrictToGuild?: boolean;
+    discordChannelId?: string | null;
   }
 ): Promise<EventResponseDTO> {
   const viewerAuth = normalizeViewerAuth(auth);
@@ -517,6 +582,7 @@ export async function updateEvent(
   let nextGuildId = rawEvent.discord_guild_id;
   let nextGuildName = rawEvent.discord_guild_name;
   let nextRestrict = rawEvent.restrict_to_guild;
+  let nextChannelId = rawEvent.discord_channel_id;
 
   if (patch.discordGuildId !== undefined) {
     const trimmedGid = typeof patch.discordGuildId === 'string' ? patch.discordGuildId.trim() : '';
@@ -524,10 +590,14 @@ export async function updateEvent(
       nextGuildId = null;
       nextGuildName = null;
       nextRestrict = 0;
+      nextChannelId = null;
     } else {
       const matched = viewerAuth.session?.guilds.find((g) => g.id === trimmedGid);
       if (viewerAuth.session && !matched) {
         throw new ServiceError(403, 'GUILD_RESTRICTED', 'You must be a member of the selected Discord server');
+      }
+      if (trimmedGid !== rawEvent.discord_guild_id && patch.discordChannelId === undefined) {
+        nextChannelId = null;
       }
       nextGuildId = trimmedGid;
       nextGuildName =
@@ -538,6 +608,15 @@ export async function updateEvent(
     }
   } else if (patch.restrictToGuild !== undefined) {
     nextRestrict = nextGuildId && patch.restrictToGuild ? 1 : 0;
+  }
+
+  if (patch.discordChannelId !== undefined) {
+    if (!nextGuildId) {
+      nextChannelId = null;
+    } else {
+      const trimmedCid = typeof patch.discordChannelId === 'string' ? patch.discordChannelId.trim() : '';
+      nextChannelId = trimmedCid || null;
+    }
   }
 
   await repo.updateEventRow(eventId, {
@@ -555,6 +634,7 @@ export async function updateEvent(
     discord_guild_id: nextGuildId,
     discord_guild_name: nextGuildName,
     restrict_to_guild: nextRestrict,
+    discord_channel_id: nextChannelId,
     updated_at: Date.now(),
   });
 

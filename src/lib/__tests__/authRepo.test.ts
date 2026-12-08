@@ -149,7 +149,16 @@ describe('SQLite Migration & Auth Repository Methods', () => {
     const db = getDb();
     const eventCols = (db.prepare('PRAGMA table_info(events)').all() as Array<{ name: string }>).map((c) => c.name);
     expect(eventCols).toEqual(
-      expect.arrayContaining(['host_user_id', 'discord_guild_id', 'discord_guild_name', 'restrict_to_guild'])
+      expect.arrayContaining([
+        'host_user_id',
+        'discord_guild_id',
+        'discord_guild_name',
+        'restrict_to_guild',
+        'discord_channel_id',
+        'discord_announcement_message_id',
+        'discord_scheduled_event_id',
+        'discord_event_url',
+      ])
     );
     const partCols = (db.prepare('PRAGMA table_info(participants)').all() as Array<{ name: string }>).map(
       (c) => c.name
@@ -210,6 +219,10 @@ describe('SQLite Migration & Auth Repository Methods', () => {
         discord_guild_id: null,
         discord_guild_name: null,
         restrict_to_guild: 0,
+        discord_channel_id: null,
+        discord_announcement_message_id: null,
+        discord_scheduled_event_id: null,
+        discord_event_url: null,
         title: 'Hosted',
         mode: 'dateOnly',
         status: 'polling',
@@ -252,6 +265,10 @@ describe('SQLite Migration & Auth Repository Methods', () => {
         discord_guild_id: 'guild-42',
         discord_guild_name: 'Squad',
         restrict_to_guild: 1,
+        discord_channel_id: null,
+        discord_announcement_message_id: null,
+        discord_scheduled_event_id: null,
+        discord_event_url: null,
         title: 'Guild Event',
         mode: 'dateOnly',
         status: 'polling',
@@ -294,6 +311,10 @@ describe('SQLite Migration & Auth Repository Methods', () => {
         discord_guild_id: 'guild-999',
         discord_guild_name: 'Other',
         restrict_to_guild: 1,
+        discord_channel_id: null,
+        discord_announcement_message_id: null,
+        discord_scheduled_event_id: null,
+        discord_event_url: null,
         title: 'Unrelated',
         mode: 'dateOnly',
         status: 'polling',

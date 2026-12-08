@@ -11,11 +11,12 @@ const sqliteRepo: EventRepository = {
         `INSERT INTO events (
           id, host_token_hash, host_participant_id,
           host_user_id, discord_guild_id, discord_guild_name, restrict_to_guild,
+          discord_channel_id, discord_announcement_message_id, discord_scheduled_event_id, discord_event_url,
           title, mode, status,
           search_start, search_end, day_start_min, day_end_min,
           duration_mode, duration_value, location, description, deadline,
           view_mode_override, confirmed_json, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       ).run(
         eventRow.id,
         eventRow.host_token_hash,
@@ -24,6 +25,10 @@ const sqliteRepo: EventRepository = {
         eventRow.discord_guild_id,
         eventRow.discord_guild_name,
         eventRow.restrict_to_guild,
+        eventRow.discord_channel_id,
+        eventRow.discord_announcement_message_id,
+        eventRow.discord_scheduled_event_id,
+        eventRow.discord_event_url,
         eventRow.title,
         eventRow.mode,
         eventRow.status,
@@ -160,9 +165,36 @@ const sqliteRepo: EventRepository = {
       sets.push('restrict_to_guild = ?');
       params.push(fields.restrict_to_guild);
     }
+    if (fields.discord_channel_id !== undefined) {
+      sets.push('discord_channel_id = ?');
+      params.push(fields.discord_channel_id);
+    }
     sets.push('updated_at = ?');
     params.push(fields.updated_at, eventId);
 
+    db.prepare(`UPDATE events SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+  },
+
+  async updateEventDiscordMeta(eventId, patch, updatedAt) {
+    const db = getDb();
+    const sets: string[] = [];
+    const params: Array<string | number | null> = [];
+    const keys: Array<keyof typeof patch> = [
+      'discord_guild_id',
+      'discord_guild_name',
+      'discord_channel_id',
+      'discord_announcement_message_id',
+      'discord_scheduled_event_id',
+      'discord_event_url',
+    ];
+    for (const key of keys) {
+      if (patch[key] !== undefined) {
+        sets.push(`${key} = ?`);
+        params.push(patch[key] ?? null);
+      }
+    }
+    sets.push('updated_at = ?');
+    params.push(updatedAt ?? Date.now(), eventId);
     db.prepare(`UPDATE events SET ${sets.join(', ')} WHERE id = ?`).run(...params);
   },
 

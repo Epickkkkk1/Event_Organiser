@@ -51,6 +51,10 @@ export interface EventDTO {
   discordGuildId: string | null;
   discordGuildName: string | null;
   restrictToGuild: boolean;
+  discordChannelId: string | null;
+  discordAnnouncementMessageId: string | null;
+  discordScheduledEventId: string | null;
+  discordEventUrl: string | null;
   title: string;
   mode: EventMode;
   status: EventStatus;

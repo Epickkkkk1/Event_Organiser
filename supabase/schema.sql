@@ -33,6 +33,10 @@ CREATE TABLE IF NOT EXISTS public.events (
   discord_guild_id TEXT,
   discord_guild_name TEXT,
   restrict_to_guild INTEGER NOT NULL DEFAULT 0,
+  discord_channel_id TEXT,
+  discord_announcement_message_id TEXT,
+  discord_scheduled_event_id TEXT,
+  discord_event_url TEXT,
   title TEXT NOT NULL,
   mode TEXT NOT NULL CHECK (mode IN ('dateOnly', 'timeSlot')),
   status TEXT NOT NULL DEFAULT 'polling' CHECK (status IN ('polling', 'confirmed')),
@@ -55,6 +59,10 @@ ALTER TABLE public.events ADD COLUMN IF NOT EXISTS host_user_id TEXT;
 ALTER TABLE public.events ADD COLUMN IF NOT EXISTS discord_guild_id TEXT;
 ALTER TABLE public.events ADD COLUMN IF NOT EXISTS discord_guild_name TEXT;
 ALTER TABLE public.events ADD COLUMN IF NOT EXISTS restrict_to_guild INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE public.events ADD COLUMN IF NOT EXISTS discord_channel_id TEXT;
+ALTER TABLE public.events ADD COLUMN IF NOT EXISTS discord_announcement_message_id TEXT;
+ALTER TABLE public.events ADD COLUMN IF NOT EXISTS discord_scheduled_event_id TEXT;
+ALTER TABLE public.events ADD COLUMN IF NOT EXISTS discord_event_url TEXT;
 
 CREATE TABLE IF NOT EXISTS public.participants (
   id TEXT PRIMARY KEY,
