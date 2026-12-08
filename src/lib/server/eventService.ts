@@ -4,6 +4,7 @@ import { PRESET_COLORS } from '../colors';
 import { parseCellKey } from '../dates';
 import type {
   ConfirmedWindow,
+  DiscordGuildSummary,
   DurationMode,
   EventDTO,
   EventMode,
@@ -18,6 +19,7 @@ import type {
 import {
   generateToken,
   parseTokenHashes,
+  parseUserGuildsJson,
   sha256,
   verifyHostToken,
   verifyParticipantToken,
@@ -200,9 +202,27 @@ export async function updateEventDiscordMetadata(
   return (await getSanitizedEvent(eventId, auth))!;
 }
 
-export function assertGuildAccess(rawEvent: EventRow, session: SessionPayload): void {
+export async function resolveSessionGuilds(
+  session: SessionPayload | null | undefined
+): Promise<DiscordGuildSummary[]> {
+  if (!session) return [];
+  const repo = await getRepo();
+  const user = await repo.getUserById(session.userId);
+  const dbGuilds = parseUserGuildsJson(user?.guilds_json);
+  if (dbGuilds.length > 0) {
+    return dbGuilds;
+  }
+  return session.guilds;
+}
+
+export function assertGuildAccess(
+  rawEvent: EventRow,
+  session: SessionPayload,
+  resolvedGuilds?: DiscordGuildSummary[]
+): void {
   if (rawEvent.restrict_to_guild === 1 && rawEvent.discord_guild_id) {
-    const inGuild = session.guilds.some((g) => g.id === rawEvent.discord_guild_id);
+    const guilds = resolvedGuilds ?? session.guilds;
+    const inGuild = guilds.some((g) => g.id === rawEvent.discord_guild_id);
     if (!inGuild) {
       throw new ServiceError(
         403,
@@ -215,7 +235,8 @@ export function assertGuildAccess(rawEvent: EventRow, session: SessionPayload): 
 
 export async function listEventsForSession(session: SessionPayload): Promise<DashboardEventDTO[]> {
   const repo = await getRepo();
-  const guildIds = session.guilds.map((g) => g.id);
+  const resolvedGuilds = await resolveSessionGuilds(session);
+  const guildIds = resolvedGuilds.map((g) => g.id);
   const rows = await repo.listEventsForUser(session.userId, guildIds);
 
   const items = await Promise.all(
@@ -298,7 +319,9 @@ export async function createEvent(
 
     const rawGuildId = typeof input.discordGuildId === 'string' ? input.discordGuildId.trim() : '';
     if (rawGuildId) {
-      const matchedGuild = session.guilds.find((g) => g.id === rawGuildId);
+      const dbGuilds = parseUserGuildsJson(user.guilds_json);
+      const userGuilds = dbGuilds.length > 0 ? dbGuilds : session.guilds;
+      const matchedGuild = userGuilds.find((g) => g.id === rawGuildId);
       if (!matchedGuild) {
         throw new ServiceError(403, 'GUILD_RESTRICTED', 'You must be a member of the selected Discord server');
       }
@@ -510,7 +533,8 @@ export async function getAuthorizedEvent(eventId: string, auth: ViewerAuth): Pro
   if (!auth.session) {
     throw new ServiceError(401, 'UNAUTHENTICATED', 'Sign in with Discord to view this event');
   }
-  assertGuildAccess(rawEvent, auth.session);
+  const resolvedGuilds = await resolveSessionGuilds(auth.session);
+  assertGuildAccess(rawEvent, auth.session, resolvedGuilds);
   return buildSanitizedEvent(repo, rawEvent, auth);
 }
 
@@ -592,7 +616,8 @@ export async function updateEvent(
       nextRestrict = 0;
       nextChannelId = null;
     } else {
-      const matched = viewerAuth.session?.guilds.find((g) => g.id === trimmedGid);
+      const resolvedGuilds = viewerAuth.session ? await resolveSessionGuilds(viewerAuth.session) : [];
+      const matched = resolvedGuilds.find((g) => g.id === trimmedGid);
       if (viewerAuth.session && !matched) {
         throw new ServiceError(403, 'GUILD_RESTRICTED', 'You must be a member of the selected Discord server');
       }
@@ -730,7 +755,8 @@ export async function addParticipant(
   let avatarUrl: string | null = null;
 
   if (session) {
-    assertGuildAccess(rawEvent, session);
+    const resolvedGuilds = await resolveSessionGuilds(session);
+    assertGuildAccess(rawEvent, session, resolvedGuilds);
     const user = await repo.getUserById(session.userId);
     if (!user) {
       throw new ServiceError(401, 'UNAUTHENTICATED', 'User profile not found; please sign in again');
@@ -871,7 +897,8 @@ export async function updateParticipant(
   if (!rawEvent) throw new ServiceError(404, 'EVENT_NOT_FOUND');
 
   if (auth.session) {
-    assertGuildAccess(rawEvent, auth.session);
+    const resolvedGuilds = await resolveSessionGuilds(auth.session);
+    assertGuildAccess(rawEvent, auth.session, resolvedGuilds);
   }
 
   const pRow = await repo.getParticipantById(eventId, participantId);

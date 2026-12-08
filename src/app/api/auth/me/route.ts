@@ -3,6 +3,7 @@ import {
   getSessionFromRequest,
   isDevAuthEnabled,
   isDiscordOAuthConfigured,
+  parseUserGuildsJson,
 } from '@/lib/server/auth';
 import { getRepo, ServiceError, toUserDTO } from '@/lib/server/eventService';
 import { handleRouteError, requireSessionFromRequest } from '@/lib/server/http';
@@ -15,18 +16,23 @@ export async function GET(req: Request) {
   try {
     const session = getSessionFromRequest(req);
     let user: AuthMeDTO['user'] = null;
+    let guilds: AuthMeDTO['guilds'] = session?.guilds ?? [];
 
     if (session) {
       const repo = await getRepo();
       const row = await repo.getUserById(session.userId);
       if (row) {
         user = toUserDTO(row);
+        const dbGuilds = parseUserGuildsJson(row.guilds_json);
+        if (dbGuilds.length > 0) {
+          guilds = dbGuilds;
+        }
       }
     }
 
     const payload: AuthMeDTO = {
       user,
-      guilds: session?.guilds ?? [],
+      guilds,
       discordConfigured: isDiscordOAuthConfigured(),
       devAuthEnabled: isDevAuthEnabled(),
     };

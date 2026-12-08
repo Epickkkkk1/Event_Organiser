@@ -107,6 +107,16 @@ function AccountContent() {
         <Alert kind="error">{t('oauthErrorNotConfigured')}</Alert>
       ) : oauthError === 'guild_not_allowed' ? (
         <Alert kind="error">{t('oauthErrorGuildNotAllowed')}</Alert>
+      ) : oauthError === 'oauth_denied' ? (
+        <Alert kind="error">{t('oauthErrorDenied')}</Alert>
+      ) : oauthError === 'oauth_state_mismatch' ? (
+        <Alert kind="error">{t('oauthErrorStateMismatch')}</Alert>
+      ) : oauthError === 'oauth_token_failed' ? (
+        <Alert kind="error">{t('oauthErrorTokenFailed')}</Alert>
+      ) : oauthError === 'oauth_profile_failed' ? (
+        <Alert kind="error">{t('oauthErrorProfileFailed')}</Alert>
+      ) : oauthError ? (
+        <Alert kind="error">{t('oauthErrorFailed')}</Alert>
       ) : null}
 
       {!authLoading && !user ? <SignInGate nextPath="/account" /> : null}

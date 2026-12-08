@@ -73,6 +73,7 @@ function normalizeUserRow(row: Record<string, unknown>): UserRow {
     global_name: (row.global_name as string | null) ?? null,
     avatar_url: (row.avatar_url as string | null) ?? null,
     default_color: (row.default_color as string | null) ?? null,
+    guilds_json: typeof row.guilds_json === 'string' ? row.guilds_json : '[]',
     created_at: Number(row.created_at),
     updated_at: Number(row.updated_at),
   };
@@ -306,29 +307,57 @@ const supabaseRepo: EventRepository = {
       if (user.default_color !== undefined) {
         updatePayload.default_color = user.default_color;
       }
+      if (user.guilds_json !== undefined) {
+        updatePayload.guilds_json = user.guilds_json;
+      }
       const { data, error } = await sb
         .from('users')
         .update(updatePayload)
         .eq('id', user.id)
         .select('*')
         .single();
+      if (error && user.guilds_json !== undefined && /guilds_json/i.test(error.message)) {
+        console.warn('Supabase users.guilds_json column missing; run supabase/schema.sql to persist guilds');
+        delete updatePayload.guilds_json;
+        const retry = await sb
+          .from('users')
+          .update(updatePayload)
+          .eq('id', user.id)
+          .select('*')
+          .single();
+        if (retry.error) throw new Error(`Supabase upsertUser update failed: ${retry.error.message}`);
+        return normalizeUserRow(retry.data as Record<string, unknown>);
+      }
       if (error) throw new Error(`Supabase upsertUser update failed: ${error.message}`);
       return normalizeUserRow(data as Record<string, unknown>);
     }
 
+    const insertPayload: Record<string, unknown> = {
+      id: user.id,
+      username: user.username,
+      global_name: user.global_name,
+      avatar_url: user.avatar_url,
+      default_color: user.default_color ?? null,
+      guilds_json: user.guilds_json ?? '[]',
+      created_at: createdAt,
+      updated_at: now,
+    };
     const { data, error } = await sb
       .from('users')
-      .insert({
-        id: user.id,
-        username: user.username,
-        global_name: user.global_name,
-        avatar_url: user.avatar_url,
-        default_color: user.default_color ?? null,
-        created_at: createdAt,
-        updated_at: now,
-      })
+      .insert(insertPayload)
       .select('*')
       .single();
+    if (error && /guilds_json/i.test(error.message)) {
+      console.warn('Supabase users.guilds_json column missing; run supabase/schema.sql to persist guilds');
+      delete insertPayload.guilds_json;
+      const retry = await sb
+        .from('users')
+        .insert(insertPayload)
+        .select('*')
+        .single();
+      if (retry.error) throw new Error(`Supabase upsertUser insert failed: ${retry.error.message}`);
+      return normalizeUserRow(retry.data as Record<string, unknown>);
+    }
     if (error) throw new Error(`Supabase upsertUser insert failed: ${error.message}`);
     return normalizeUserRow(data as Record<string, unknown>);
   },

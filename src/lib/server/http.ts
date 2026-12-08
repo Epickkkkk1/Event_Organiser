@@ -53,22 +53,29 @@ export function parseCookieValue(req: Request, cookieName: string): string | nul
   return null;
 }
 
-export function setSessionCookie(res: NextResponse, signedValue: string): void {
+export function setSessionCookie(
+  res: NextResponse,
+  signedValue: string,
+  secure: boolean = process.env.NODE_ENV === 'production'
+): void {
   res.cookies.set(SESSION_COOKIE_NAME, signedValue, {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
-    secure: process.env.NODE_ENV === 'production',
+    secure,
     maxAge: SESSION_COOKIE_TTL_SECONDS,
   });
 }
 
-export function clearSessionCookie(res: NextResponse): void {
+export function clearSessionCookie(
+  res: NextResponse,
+  secure: boolean = process.env.NODE_ENV === 'production'
+): void {
   res.cookies.set(SESSION_COOKIE_NAME, '', {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
-    secure: process.env.NODE_ENV === 'production',
+    secure,
     maxAge: 0,
   });
 }

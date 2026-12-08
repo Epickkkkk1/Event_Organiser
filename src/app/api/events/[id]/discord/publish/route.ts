@@ -6,6 +6,7 @@ import {
 } from '@/lib/server/discordApi';
 import {
   getAuthorizedHostEvent,
+  resolveSessionGuilds,
   ServiceError,
   updateEventDiscordMetadata,
 } from '@/lib/server/eventService';
@@ -57,7 +58,8 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
       );
     }
 
-    const matchedGuild = session.guilds.find((g) => g.id === guildId);
+    const userGuilds = await resolveSessionGuilds(session);
+    const matchedGuild = userGuilds.find((g) => g.id === guildId);
     if (!matchedGuild) {
       throw new ServiceError(
         403,

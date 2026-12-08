@@ -6,6 +6,7 @@ export interface UserRow {
   global_name: string | null;
   avatar_url: string | null;
   default_color: string | null;
+  guilds_json: string;
   created_at: number;
   updated_at: number;
 }
@@ -151,6 +152,7 @@ export interface EventRepository {
     global_name: string | null;
     avatar_url: string | null;
     default_color?: string | null;
+    guilds_json?: string;
     created_at?: number;
     updated_at?: number;
   }): Promise<UserRow>;
