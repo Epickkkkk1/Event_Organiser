@@ -1,29 +1,32 @@
 'use client';
 
-import { CalendarDays, Clock, Globe, Moon, Plus, Sun, Trash2 } from 'lucide-react';
-import Link from 'next/link';
+import { CalendarDays, Clock, Plus } from 'lucide-react';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
+import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { ColorPicker } from './ColorPicker';
 import { DatePicker, DateTimePicker } from './DatePicker';
+import { Alert, Button, PageHeader, Panel, cx } from '@/components/ui';
 import { PRESET_COLORS } from '@/lib/colors';
 import { validateEventDatesAndDuration } from '@/lib/consensus';
-import { addDays, diffDays, formatDateSpan, formatMinutes, getTodayDateStr } from '@/lib/dates';
-import { createTranslator } from '@/lib/i18n';
+import { addDays, diffDays, formatMinutes, getTodayDateStr } from '@/lib/dates';
 import {
-  loadRecentEvents,
   loadStoredProfile,
   recordRecentEvent,
   saveEventCreds,
   saveStoredProfile,
 } from '@/lib/localProfile';
-import type { DurationMode, EventMode, Lang, RecentEvent, ThemeMode } from '@/lib/types';
+import type { DurationMode, EventMode } from '@/lib/types';
+
+const INPUT_CLASS =
+  'min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-700 focus:outline-none dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500';
+
+const LABEL_CLASS =
+  'block text-xs font-semibold text-slate-700 dark:text-slate-300';
 
 export function CreateEventForm() {
   const router = useRouter();
-  const [lang, setLang] = useState<Lang>('en');
-  const [theme, setTheme] = useState<ThemeMode>('dark');
-  const [recentEvents, setRecentEvents] = useState<RecentEvent[]>([]);
+  const { lang, theme, t } = useAppPreferences();
 
   const today = getTodayDateStr();
   const [mode, setMode] = useState<EventMode>('timeSlot');
@@ -42,36 +45,11 @@ export function CreateEventForm() {
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
-  const t = createTranslator(lang);
-
   useEffect(() => {
     const profile = loadStoredProfile();
-    if (profile.lang === 'zh' || profile.lang === 'en') {
-      setLang(profile.lang);
-      document.documentElement.lang = profile.lang === 'zh' ? 'zh-Hant' : 'en';
-    }
-    if (profile.theme === 'light' || profile.theme === 'dark') {
-      setTheme(profile.theme);
-      document.documentElement.classList.toggle('light', profile.theme === 'light');
-    }
     if (profile.name) setHostName(profile.name);
     if (profile.color) setHostColor(profile.color);
-    setRecentEvents(loadRecentEvents());
   }, []);
-
-  const toggleLang = () => {
-    const next: Lang = lang === 'en' ? 'zh' : 'en';
-    setLang(next);
-    document.documentElement.lang = next === 'zh' ? 'zh-Hant' : 'en';
-    saveStoredProfile({ lang: next });
-  };
-
-  const toggleTheme = () => {
-    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    document.documentElement.classList.toggle('light', next === 'light');
-    saveStoredProfile({ theme: next });
-  };
 
   const handleModeChange = (nextMode: EventMode) => {
     setMode(nextMode);
@@ -133,7 +111,8 @@ export function CreateEventForm() {
       else if (validation.code === 'INVALID_DAILY_WINDOW') setErrorMsg(t('toastDailyEndInvalid'));
       else if (validation.code === 'DURATION_EXCEEDS_RANGE')
         setErrorMsg(t('toastDurationExceedsRange', { max: validation.maxDays || maxDays }));
-      else if (validation.code === 'SLOT_DURATION_EXCEEDS_RANGE') setErrorMsg(t('toastSlotDurationExceedsRange'));
+      else if (validation.code === 'SLOT_DURATION_EXCEEDS_RANGE')
+        setErrorMsg(t('toastSlotDurationExceedsRange'));
       return;
     }
 
@@ -188,16 +167,6 @@ export function CreateEventForm() {
     }
   };
 
-  const clearRecent = (id: string) => {
-    const next = recentEvents.filter((r) => r.id !== id);
-    setRecentEvents(next);
-    try {
-      window.localStorage.setItem('syncslot_recent_events_v1', JSON.stringify(next));
-    } catch {
-      // ignore
-    }
-  };
-
   const timeOptions = (start: number, end: number) => {
     const out: number[] = [];
     for (let m = start; m <= end; m += 30) out.push(m);
@@ -205,111 +174,140 @@ export function CreateEventForm() {
   };
 
   return (
-    <div className="max-w-5xl mx-auto px-4 py-6 sm:py-10 space-y-6">
-      <header className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <span className="w-8 h-8 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] flex items-center justify-center font-bold text-sm">
-              S
-            </span>
-            <h1 className="text-xl font-semibold text-[var(--foreground)]">{t('appName')}</h1>
-          </div>
-        </div>
+    <div>
+      <PageHeader
+        back={{ href: '/', label: t('backToEvents') }}
+        title={t('createEventTitle')}
+        subtitle={t('createEventDesc')}
+      />
 
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            onClick={toggleTheme}
-            className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover-soft-blue text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+      <form onSubmit={handleSubmit}>
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+          <Panel
+            className="lg:col-span-7"
+            bodyClassName="space-y-5"
+            title={lang === 'zh' ? '活動基本資訊' : 'Event Details'}
           >
-            {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-            <span>{theme === 'dark' ? t('themeToggleLight') : t('themeToggleDark')}</span>
-          </button>
-          <button
-            type="button"
-            onClick={toggleLang}
-            title={t('langToggleTitle')}
-            className="px-3 py-1.5 rounded-lg border border-[var(--border)] bg-[var(--card)] hover-soft-blue text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer"
-          >
-            <Globe className="w-3.5 h-3.5" />
-            <span>{t('langToggleTarget')}</span>
-          </button>
-        </div>
-      </header>
-
-      <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.4fr)_minmax(280px,0.9fr)] gap-5 items-start">
-        <section className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-5 space-y-4">
-          <div>
-            <h2 className="text-base font-semibold text-[var(--foreground)]">{t('createEventTitle')}</h2>
-          </div>
-
-          <form onSubmit={handleSubmit} className="space-y-4 text-xs">
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <button
                 type="button"
                 onClick={() => handleModeChange('timeSlot')}
-                className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                aria-pressed={mode === 'timeSlot'}
+                className={cx(
+                  'rounded-xl border p-3.5 text-left transition-colors cursor-pointer',
                   mode === 'timeSlot'
-                    ? 'border-[var(--primary)] spotlit-soft-blue'
-                    : 'border-[var(--border)] bg-[var(--content)] hover-soft-blue'
-                }`}
+                    ? 'border-brand-700 bg-brand-50/80 ring-1 ring-brand-700 dark:border-teal-500 dark:bg-teal-950/50 dark:ring-teal-500'
+                    : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 hover:bg-slate-100/80 dark:border-[#242e3d] dark:bg-[#131922] dark:hover:border-[#2c384a] dark:hover:bg-[#1a222e]'
+                )}
               >
-                <div className="flex items-center gap-2 font-semibold text-[var(--foreground)]">
-                  <Clock className="w-4 h-4 text-[var(--primary)]" />
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <Clock
+                    className={cx(
+                      'h-4 w-4 shrink-0',
+                      mode === 'timeSlot'
+                        ? 'text-brand-700 dark:text-teal-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    )}
+                    aria-hidden="true"
+                  />
                   <span>{t('modeTimeSlot')}</span>
                 </div>
-                <p className="text-xs text-[var(--muted-foreground)] mt-1">{t('modeTimeSlotDesc')}</p>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                  {t('modeTimeSlotDesc')}
+                </p>
               </button>
 
               <button
                 type="button"
                 onClick={() => handleModeChange('dateOnly')}
-                className={`p-3 rounded-lg border text-left transition-colors cursor-pointer ${
+                aria-pressed={mode === 'dateOnly'}
+                className={cx(
+                  'rounded-xl border p-3.5 text-left transition-colors cursor-pointer',
                   mode === 'dateOnly'
-                    ? 'border-[var(--primary)] spotlit-soft-blue'
-                    : 'border-[var(--border)] bg-[var(--content)] hover-soft-blue'
-                }`}
+                    ? 'border-brand-700 bg-brand-50/80 ring-1 ring-brand-700 dark:border-teal-500 dark:bg-teal-950/50 dark:ring-teal-500'
+                    : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 hover:bg-slate-100/80 dark:border-[#242e3d] dark:bg-[#131922] dark:hover:border-[#2c384a] dark:hover:bg-[#1a222e]'
+                )}
               >
-                <div className="flex items-center gap-2 font-semibold text-[var(--foreground)]">
-                  <CalendarDays className="w-4 h-4 text-[var(--primary)]" />
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <CalendarDays
+                    className={cx(
+                      'h-4 w-4 shrink-0',
+                      mode === 'dateOnly'
+                        ? 'text-brand-700 dark:text-teal-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    )}
+                    aria-hidden="true"
+                  />
                   <span>{t('modeDateOnly')}</span>
                 </div>
-                <p className="text-xs text-[var(--muted-foreground)] mt-1">{t('modeDateOnlyDesc')}</p>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                  {t('modeDateOnlyDesc')}
+                </p>
               </button>
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--foreground)]">{t('eventNameLabel')}</span>
+            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+              <label className="block space-y-1.5">
+                <span className={LABEL_CLASS}>{t('eventNameLabel')}</span>
                 <input
                   type="text"
                   required
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-2 text-xs"
+                  placeholder={t('eventNamePlaceholder')}
+                  className={INPUT_CLASS}
                 />
               </label>
 
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--foreground)]">{t('hostNameLabel')}</span>
+              <label className="block space-y-1.5">
+                <span className={LABEL_CLASS}>{t('hostNameLabel')}</span>
                 <input
                   type="text"
                   required
                   value={hostName}
                   onChange={(e) => setHostName(e.target.value)}
-                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-2 text-xs"
+                  placeholder={t('hostNamePlaceholder')}
+                  className={INPUT_CLASS}
                 />
               </label>
             </div>
 
-            <div className="space-y-1.5">
-              <span className="block font-medium text-[var(--foreground)]">{t('chooseColorLabel')}</span>
+            <div className="space-y-2">
+              <span className={LABEL_CLASS}>{t('chooseColorLabel')}</span>
               <ColorPicker value={hostColor} onChange={setHostColor} />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <span className="block font-medium text-[var(--foreground)]">{t('searchStartLabel')}</span>
+            <label className="block space-y-1.5">
+              <span className={LABEL_CLASS}>{t('locationFieldLabel')}</span>
+              <input
+                type="text"
+                value={location}
+                onChange={(e) => setLocation(e.target.value)}
+                placeholder={t('locationPlaceholder')}
+                className={INPUT_CLASS}
+              />
+            </label>
+
+            <label className="block space-y-1.5">
+              <span className={LABEL_CLASS}>{t('descriptionFieldLabel')}</span>
+              <textarea
+                rows={3}
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder={t('descriptionPlaceholder')}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-700 focus:outline-none dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500"
+              />
+            </label>
+          </Panel>
+
+          <Panel
+            className="lg:col-span-5"
+            bodyClassName="space-y-4"
+            title={lang === 'zh' ? '日期範圍與時間設定' : 'Schedule Window'}
+          >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <span className={LABEL_CLASS}>{t('searchStartLabel')}</span>
                 <DatePicker
                   value={searchStart}
                   onChange={handleSearchStartChange}
@@ -318,8 +316,8 @@ export function CreateEventForm() {
                 />
               </div>
 
-              <div className="space-y-1">
-                <span className="block font-medium text-[var(--foreground)]">{t('searchEndLabel')}</span>
+              <div className="space-y-1.5">
+                <span className={LABEL_CLASS}>{t('searchEndLabel')}</span>
                 <DatePicker
                   value={searchEnd}
                   min={searchStart}
@@ -332,12 +330,12 @@ export function CreateEventForm() {
 
             {mode === 'timeSlot' && (
               <div className="grid grid-cols-2 gap-3">
-                <label className="block space-y-1">
-                  <span className="font-medium text-[var(--foreground)]">{t('dailyStartLabel')}</span>
+                <label className="block space-y-1.5">
+                  <span className={LABEL_CLASS}>{t('dailyStartLabel')}</span>
                   <select
                     value={dayStartMin}
                     onChange={(e) => setDayStartMin(Number(e.target.value))}
-                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-2 text-xs"
+                    className={INPUT_CLASS}
                   >
                     {timeOptions(420, 1200).map((m) => (
                       <option key={m} value={m}>
@@ -347,12 +345,12 @@ export function CreateEventForm() {
                   </select>
                 </label>
 
-                <label className="block space-y-1">
-                  <span className="font-medium text-[var(--foreground)]">{t('dailyEndLabel')}</span>
+                <label className="block space-y-1.5">
+                  <span className={LABEL_CLASS}>{t('dailyEndLabel')}</span>
                   <select
                     value={dayEndMin}
                     onChange={(e) => setDayEndMin(Number(e.target.value))}
-                    className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-2 text-xs"
+                    className={INPUT_CLASS}
                   >
                     {timeOptions(480, 1410).map((m) => (
                       <option key={m} value={m}>
@@ -364,13 +362,15 @@ export function CreateEventForm() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--foreground)]">{t('durationModeLabel')}</span>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <label className="block space-y-1.5">
+                <span className={LABEL_CLASS}>{t('durationModeLabel')}</span>
                 <select
                   value={durationMode}
-                  onChange={(e) => setDurationMode(e.target.value === 'flexible' ? 'flexible' : 'fixed')}
-                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-2 text-xs"
+                  onChange={(e) =>
+                    setDurationMode(e.target.value === 'flexible' ? 'flexible' : 'fixed')
+                  }
+                  className={INPUT_CLASS}
                 >
                   <option value="fixed">{t('targetDurationOption')}</option>
                   <option value="flexible">{t('flexibleOption')}</option>
@@ -378,11 +378,11 @@ export function CreateEventForm() {
               </label>
 
               {durationMode === 'fixed' && (
-                <label className="block space-y-1">
-                  <span className="font-medium text-[var(--foreground)]">
+                <label className="block space-y-1.5">
+                  <span className={LABEL_CLASS}>
                     {mode === 'dateOnly' ? t('targetDaysLabel') : t('targetDurationLabel')}{' '}
                     {mode === 'dateOnly' && (
-                      <span className="text-[var(--muted-foreground)] font-normal">
+                      <span className="font-normal text-slate-500 dark:text-slate-400">
                         {t('maxDaysHint', { n: maxDays })}
                       </span>
                     )}
@@ -393,20 +393,24 @@ export function CreateEventForm() {
                       min={1}
                       max={maxDays}
                       value={Math.min(durationValue, maxDays)}
-                      onChange={(e) => setDurationValue(Math.max(1, Number(e.target.value) || 1))}
-                      className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-2 text-xs"
+                      onChange={(e) =>
+                        setDurationValue(Math.max(1, Number(e.target.value) || 1))
+                      }
+                      className={INPUT_CLASS}
                     />
                   ) : (
                     <select
                       value={Math.min(durationValue, maxSlots)}
                       onChange={(e) => setDurationValue(Number(e.target.value))}
-                      className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-2 text-xs"
+                      className={INPUT_CLASS}
                     >
                       {[1, 2, 3, 4, 5, 6, 8, 10, 12]
                         .filter((s) => s <= maxSlots)
                         .map((slots) => (
                           <option key={slots} value={slots}>
-                            {t('hoursOption', { n: (slots * 0.5).toFixed(1).replace(/\.0$/, '') })}
+                            {t('hoursOption', {
+                              n: (slots * 0.5).toFixed(1).replace(/\.0$/, ''),
+                            })}
                           </option>
                         ))}
                     </select>
@@ -415,93 +419,28 @@ export function CreateEventForm() {
               )}
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--foreground)]">{t('locationFieldLabel')}</span>
-                <input
-                  type="text"
-                  value={location}
-                  onChange={(e) => setLocation(e.target.value)}
-                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-2 text-xs"
-                />
-              </label>
-
-              <div className="space-y-1">
-                <span className="block font-medium text-[var(--foreground)]">{t('deadlineFieldLabel')}</span>
-                <DateTimePicker
-                  value={deadline}
-                  max={`${searchStart}T23:59`}
-                  onChange={setDeadline}
-                  lang={lang}
-                  ariaLabel={t('deadlineFieldLabel')}
-                />
-              </div>
-            </div>
-
-            <label className="block space-y-1">
-              <span className="font-medium text-[var(--foreground)]">{t('descriptionFieldLabel')}</span>
-              <textarea
-                rows={2}
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder={t('descriptionPlaceholder')}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-2 text-xs"
+            <div className="space-y-1.5">
+              <span className={LABEL_CLASS}>{t('deadlineFieldLabel')}</span>
+              <DateTimePicker
+                value={deadline}
+                max={`${searchStart}T23:59`}
+                onChange={setDeadline}
+                lang={lang}
+                ariaLabel={t('deadlineFieldLabel')}
               />
-            </label>
-
-            {errorMsg && (
-              <div
-                className="rounded-lg border border-[var(--error)] px-3 py-2 text-xs text-[var(--error)]"
-                style={{ background: 'color-mix(in srgb, var(--error) 10%, var(--card))' }}
-              >
-                {errorMsg}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full py-2.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium text-xs inline-flex items-center justify-center gap-1.5 hover:opacity-90 disabled:opacity-60 transition-opacity cursor-pointer"
-            >
-              <Plus className="w-4 h-4" />
-              <span>{submitting ? t('creatingEventBtn') : t('createEventBtn')}</span>
-            </button>
-          </form>
-        </section>
-
-        <aside className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-5 space-y-3">
-          <h2 className="text-sm font-semibold text-[var(--foreground)]">{t('recentEventsTitle')}</h2>
-          {recentEvents.length === 0 ? (
-            <p className="text-xs text-[var(--muted-foreground)] leading-relaxed">{t('noRecentEvents')}</p>
-          ) : (
-            <div className="space-y-2">
-              {recentEvents.map((ev) => (
-                <div
-                  key={ev.id}
-                  className="rounded-lg border border-[var(--card-border)] bg-[var(--content)] hover-soft-blue p-3 flex items-center justify-between gap-2 transition-colors"
-                >
-                  <Link href={`/e/${ev.id}`} className="min-w-0 flex-1">
-                    <div className="font-semibold text-xs text-[var(--foreground)] truncate">{ev.title}</div>
-                    <div className="text-xs text-[var(--muted-foreground)] mt-0.5 flex flex-wrap items-center gap-1.5">
-                      <span>{ev.mode === 'dateOnly' ? t('modeDateOnly') : t('modeTimeSlot')}</span>
-                      <span>·</span>
-                      <span>{formatDateSpan(ev.searchStart, ev.searchEnd, lang)}</span>
-                    </div>
-                  </Link>
-                  <button
-                    type="button"
-                    onClick={() => clearRecent(ev.id)}
-                    aria-label="Remove from recent"
-                    className="p-1 text-[var(--muted-foreground)] hover:text-[var(--error)] cursor-pointer shrink-0"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
-                </div>
-              ))}
             </div>
-          )}
-        </aside>
-      </div>
+
+            {errorMsg ? <Alert kind="error">{errorMsg}</Alert> : null}
+
+            <div className="pt-1">
+              <Button type="submit" variant="primary" block busy={submitting}>
+                {!submitting && <Plus className="h-4 w-4" aria-hidden="true" />}
+                <span>{submitting ? t('creatingEventBtn') : t('createEventBtn')}</span>
+              </Button>
+            </div>
+          </Panel>
+        </div>
+      </form>
     </div>
   );
 }

@@ -1,20 +1,21 @@
 'use client';
 
+import { X } from 'lucide-react';
 import { useState } from 'react';
+import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { Alert, Badge, Button, cx } from '@/components/ui';
 import { getVisibleRuleLabel, summarizeManualRanges, summarizeRuleExceptions } from '@/lib/consensus';
 import { formatMinutes, getDayNames } from '@/lib/dates';
-import type { ConsensusMatch, EventDTO, Lang, ParticipantDTO } from '@/lib/types';
+import type { ConsensusMatch, EventDTO, ParticipantDTO } from '@/lib/types';
 
 interface ParticipantsTabProps {
   event: EventDTO;
   participants: ParticipantDTO[];
   activeUser: ParticipantDTO | null;
   isHost: boolean;
-  lang: Lang;
   spotlightId: string | null;
   previewMatch: ConsensusMatch | null;
   localRequiredOverrides: Record<string, boolean>;
-  t: (key: string, vars?: Record<string, string | number>) => string;
   onHoverParticipant: (id: string | null) => void;
   onPinSpotlight: (id: string | null) => void;
   onHighlightOnMobileCalendar: (id: string) => void;
@@ -30,11 +31,9 @@ export function ParticipantsTab({
   participants,
   activeUser,
   isHost,
-  lang,
   spotlightId,
   previewMatch,
   localRequiredOverrides,
-  t,
   onHoverParticipant,
   onPinSpotlight,
   onHighlightOnMobileCalendar,
@@ -44,6 +43,7 @@ export function ParticipantsTab({
   onGotoMySchedule,
   onOpenJoinModal,
 }: ParticipantsTabProps) {
+  const { lang, t } = useAppPreferences();
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const responded = participants.filter((p) => p.status === 'responded');
   const pending = participants.filter((p) => p.status === 'pending');
@@ -59,30 +59,29 @@ export function ParticipantsTab({
   };
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-3.5">
       {hasLocalOverrides && (
-        <div
-          className="rounded-lg border border-[var(--primary)] p-2 text-xs flex items-center justify-between gap-2"
-          style={{ background: 'color-mix(in srgb, var(--primary) 10%, var(--card))' }}
+        <Alert
+          kind="info"
+          action={
+            <Button variant="ghost" size="sm" onClick={onResetLocalRequired} className="text-brand-700 dark:text-teal-300">
+              {t('resetBtn')}
+            </Button>
+          }
         >
-          <span className="text-[var(--foreground)]">{t('whatIfActive')}</span>
-          <button
-            type="button"
-            onClick={onResetLocalRequired}
-            className="text-[var(--link)] font-medium hover:underline shrink-0 cursor-pointer"
-          >
-            {t('resetBtn')}
-          </button>
-        </div>
+          {t('whatIfActive')}
+        </Alert>
       )}
 
-      <div className="space-y-1.5">
+      <div className="space-y-2">
         <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold text-[var(--foreground)]">{t('joinedHeader', { n: responded.length })}</span>
-          <span className="text-[var(--muted-foreground)]">{t('clickToInspect')}</span>
+          <span className="font-semibold text-slate-900 dark:text-slate-100">
+            {t('joinedHeader', { n: responded.length })}
+          </span>
+          <span className="text-slate-500 dark:text-slate-400">{t('clickToInspect')}</span>
         </div>
 
-        <div className="space-y-1.5">
+        <div className="space-y-2">
           {responded.map((p) => {
             const req = isRequired(p);
             const isExpanded = expandedId === p.id;
@@ -105,9 +104,12 @@ export function ParticipantsTab({
                 key={p.id}
                 onMouseEnter={() => onHoverParticipant(p.id)}
                 onMouseLeave={() => onHoverParticipant(null)}
-                className={`rounded-lg border p-2.5 transition-colors hover-soft-blue ${
-                  isSpotlit ? 'spotlit-soft-blue' : 'border-[var(--card-border)] bg-[var(--content)]'
-                }`}
+                className={cx(
+                  'rounded-xl border p-2.5 transition-colors',
+                  isSpotlit
+                    ? 'border-brand-600 bg-brand-50/70 dark:border-teal-500 dark:bg-teal-950/35'
+                    : 'border-slate-200 bg-slate-50/80 hover:border-brand-500/60 hover:bg-brand-50/30 dark:border-[#242e3d] dark:bg-[#131922] dark:hover:border-teal-700'
+                )}
               >
                 <div className="flex items-center justify-between gap-2">
                   <button
@@ -117,46 +119,43 @@ export function ParticipantsTab({
                       setExpandedId(next);
                       onPinSpotlight(next);
                     }}
-                    className="flex items-center gap-2 min-w-0 text-left flex-1 cursor-pointer"
+                    className="flex items-center gap-2.5 min-w-0 min-h-[36px] text-left flex-1 cursor-pointer"
                   >
                     <span className="w-3 h-3 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1 text-xs font-semibold text-[var(--foreground)]">
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-slate-100">
                         <span className="truncate">{p.name}</span>
                         {p.id === event.hostParticipantId && (
-                          <span className="px-1.5 rounded bg-[var(--card)] border border-[var(--border)] text-xs font-normal text-[var(--muted-foreground)]">
+                          <Badge tone="neutral" className="px-1.5 py-0 text-[11px] leading-4">
                             {t('hostTag')}
-                          </span>
+                          </Badge>
                         )}
                         {activeUser?.id === p.id && (
-                          <span className="text-xs font-normal text-[var(--primary)]">{t('youTag')}</span>
+                          <span className="text-xs font-medium text-brand-700 dark:text-teal-400">
+                            {t('youTag')}
+                          </span>
                         )}
                       </div>
-                      <div className="text-xs text-[var(--muted-foreground)]">{totalBusySummary}</div>
+                      <div className="text-xs text-slate-500 dark:text-slate-400">{totalBusySummary}</div>
                     </div>
                   </button>
 
                   <div className="flex items-center gap-1.5 shrink-0">
                     {previewMatch && (
-                      <span
-                        className="px-1.5 py-0.5 rounded text-xs font-medium"
-                        style={{
-                          color: previewBusy ? 'var(--warning)' : 'var(--success)',
-                          background: `color-mix(in srgb, ${previewBusy ? 'var(--warning)' : 'var(--success)'} 14%, transparent)`,
-                        }}
-                      >
+                      <Badge tone={previewBusy ? 'warning' : 'success'} className="px-1.5 py-0 text-[11px]">
                         {previewBusy ? t('busyFallback') : lang === 'zh' ? '有空' : 'Free'}
-                      </span>
+                      </Badge>
                     )}
                     <button
                       type="button"
                       onClick={() => onToggleRequired(p)}
                       title={isHost ? t('requiredHostTitle') : t('requiredLocalTitle')}
-                      className={`px-2 py-0.5 rounded text-xs font-medium border transition-colors cursor-pointer ${
+                      className={cx(
+                        'min-h-[32px] px-2.5 py-1 rounded-lg text-xs font-medium border transition-colors cursor-pointer',
                         req
-                          ? 'border-[var(--primary)] bg-[var(--primary)] text-[var(--primary-foreground)]'
-                          : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover-soft-blue'
-                      }`}
+                          ? 'border-brand-700 bg-brand-700 text-white dark:border-teal-600 dark:bg-teal-600'
+                          : 'border-slate-300 bg-white text-slate-600 hover:bg-slate-100 dark:border-[#2c384a] dark:bg-[#161d27] dark:text-slate-300 dark:hover:bg-[#1d2634]'
+                      )}
                     >
                       {t('requiredBtn')}
                     </button>
@@ -165,17 +164,20 @@ export function ParticipantsTab({
                         type="button"
                         onClick={() => onRemoveParticipant(p.id)}
                         title={t('removeParticipantTitle')}
-                        className="px-1.5 py-0.5 rounded text-xs text-[var(--muted-foreground)] hover:text-[var(--error)] cursor-pointer"
+                        aria-label={t('removeParticipantTitle')}
+                        className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400 transition-colors cursor-pointer"
                       >
-                        ×
+                        <X className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     )}
                   </div>
                 </div>
 
                 {isExpanded && (
-                  <div className="mt-2 pt-2 border-t border-[var(--card-border)] space-y-1.5 text-xs">
-                    {entryCount === 0 && <div className="text-[var(--success)]">{t('noUnavailMarked')}</div>}
+                  <div className="mt-2.5 pt-2.5 border-t border-slate-200 dark:border-[#242e3d] space-y-1.5 text-xs">
+                    {entryCount === 0 && (
+                      <div className="font-medium text-emerald-700 dark:text-emerald-400">{t('noUnavailMarked')}</div>
+                    )}
                     {enabledRules.map((r) => {
                       const visLabel = getVisibleRuleLabel(
                         r,
@@ -196,17 +198,20 @@ export function ParticipantsTab({
                           : t('hiddenLabelTag');
 
                       return (
-                        <div key={r.id} className="rounded bg-[var(--background)] border border-[var(--card-border)] px-2 py-1.5">
+                        <div
+                          key={r.id}
+                          className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 dark:bg-[#161d27] dark:border-[#242e3d]"
+                        >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="font-medium text-[var(--foreground)]">↻ {visLabel}</span>
-                            <span className="text-[var(--muted-foreground)]">{privacyStatus}</span>
+                            <span className="font-semibold text-slate-900 dark:text-slate-100">↻ {visLabel}</span>
+                            <span className="text-slate-500 dark:text-slate-400">{privacyStatus}</span>
                           </div>
-                          <div className="text-[var(--muted-foreground)]">
+                          <div className="text-slate-600 dark:text-slate-400">
                             {dayText}
                             {timeText}
                           </div>
                           {exList.length > 0 && (
-                            <div className="text-[var(--success)] mt-0.5">
+                            <div className="text-emerald-700 dark:text-emerald-400 mt-0.5">
                               {t('exceptionsLabel', { list: exList.map((ex) => ex.label).join('; ') })}
                             </div>
                           )}
@@ -216,19 +221,20 @@ export function ParticipantsTab({
                     {manualRanges.map((mr) => (
                       <div
                         key={mr.label}
-                        className="rounded bg-[var(--background)] border border-[var(--card-border)] px-2 py-1 text-[var(--muted-foreground)]"
+                        className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 text-slate-600 dark:bg-[#161d27] dark:border-[#242e3d] dark:text-slate-300"
                       >
                         {mr.label}
                       </div>
                     ))}
-                    <button
-                      type="button"
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      block
                       onClick={() => onHighlightOnMobileCalendar(p.id)}
-                      className="lg:hidden w-full py-1.5 rounded border border-[var(--primary)] text-[var(--primary)] font-medium hover-soft-blue transition-colors cursor-pointer"
-                      style={{ background: 'color-mix(in srgb, var(--primary) 8%, var(--card))' }}
+                      className="lg:hidden min-h-[40px] border-brand-600 text-brand-700 bg-brand-50/60 hover:bg-brand-100/70 dark:border-teal-600 dark:text-teal-300 dark:bg-teal-950/30 dark:hover:bg-teal-950/50"
                     >
                       {t('highlightOnCalendarBtn')}
-                    </button>
+                    </Button>
                   </div>
                 )}
               </div>
@@ -237,10 +243,12 @@ export function ParticipantsTab({
         </div>
       </div>
 
-      <div className="space-y-1.5 pt-2 border-t border-[var(--card-border)]">
+      <div className="space-y-2 pt-2.5 border-t border-slate-200 dark:border-[#242e3d]">
         <div className="flex items-center justify-between text-xs">
-          <span className="font-semibold text-[var(--foreground)]">{t('wantToJoinHeader', { n: pending.length })}</span>
-          <span className="text-[var(--muted-foreground)]">{t('notCountedYet')}</span>
+          <span className="font-semibold text-slate-900 dark:text-slate-100">
+            {t('wantToJoinHeader', { n: pending.length })}
+          </span>
+          <span className="text-slate-500 dark:text-slate-400">{t('notCountedYet')}</span>
         </div>
 
         {pending.length > 0 && (
@@ -248,38 +256,35 @@ export function ParticipantsTab({
             {pending.map((p) => (
               <div
                 key={p.id}
-                className="rounded-lg border border-dashed border-[var(--border)] bg-[var(--content)] hover-soft-blue p-2.5 flex items-center justify-between gap-2 transition-colors"
+                className="rounded-xl border border-dashed border-slate-300 bg-slate-50/70 p-2.5 flex items-center justify-between gap-2 dark:border-[#2c384a] dark:bg-[#131922]"
               >
                 <div className="flex items-center gap-2 min-w-0">
-                  <span className="w-2.5 h-2.5 rounded-full shrink-0 opacity-60" style={{ backgroundColor: p.color }} />
+                  <span className="w-2.5 h-2.5 rounded-full shrink-0 opacity-70" style={{ backgroundColor: p.color }} />
                   <div className="min-w-0">
-                    <div className="text-xs font-medium text-[var(--foreground)] truncate">
+                    <div className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {p.name}
                       {activeUser?.id === p.id && (
-                        <span className="text-[var(--primary)] font-normal ml-1">{t('youTag')}</span>
+                        <span className="text-brand-700 dark:text-teal-400 font-medium ml-1">{t('youTag')}</span>
                       )}
                     </div>
-                    <div className="text-xs text-[var(--muted-foreground)]">{t('awaitingBusySlots')}</div>
+                    <div className="text-xs text-slate-500 dark:text-slate-400">{t('awaitingBusySlots')}</div>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   {activeUser?.id === p.id && (
-                    <button
-                      type="button"
-                      onClick={onGotoMySchedule}
-                      className="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] text-xs font-medium cursor-pointer"
-                    >
+                    <Button variant="primary" size="sm" onClick={onGotoMySchedule} className="min-h-[34px]">
                       {t('fillInBtn')}
-                    </button>
+                    </Button>
                   )}
                   {isHost && p.id !== event.hostParticipantId && (
                     <button
                       type="button"
                       onClick={() => onRemoveParticipant(p.id)}
                       title={t('removeParticipantTitle')}
-                      className="px-1.5 py-0.5 rounded text-xs text-[var(--muted-foreground)] hover:text-[var(--error)] cursor-pointer"
+                      aria-label={t('removeParticipantTitle')}
+                      className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400 transition-colors cursor-pointer"
                     >
-                      ×
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   )}
                 </div>
@@ -289,14 +294,10 @@ export function ParticipantsTab({
         )}
       </div>
 
-      <div className="pt-2 border-t border-[var(--card-border)]">
-        <button
-          type="button"
-          onClick={onOpenJoinModal}
-          className="w-full py-2 rounded-lg border border-[var(--border)] bg-[var(--secondary)] hover-soft-blue text-xs font-medium text-[var(--secondary-foreground)] transition-colors cursor-pointer"
-        >
+      <div className="pt-2.5 border-t border-slate-200 dark:border-[#242e3d]">
+        <Button variant="secondary" block onClick={onOpenJoinModal} className="min-h-[44px] sm:min-h-[38px]">
           {t('joinOrSwitchBtn')}
-        </button>
+        </Button>
       </div>
     </div>
   );

@@ -1,6 +1,9 @@
 'use client';
 
+import { X } from 'lucide-react';
 import React, { useEffect, useRef, useState } from 'react';
+import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { Alert, Badge, Card, cx } from '@/components/ui';
 import { getParticipantCellInfo, getUnitBusyDetails } from '@/lib/consensus';
 import {
   addDays,
@@ -14,7 +17,7 @@ import {
   getWeekdayMon0,
   parseCellKey,
 } from '@/lib/dates';
-import type { ConsensusMatch, EventDTO, Lang, ParticipantDTO, ViewMode } from '@/lib/types';
+import type { ConsensusMatch, EventDTO, ParticipantDTO, ViewMode } from '@/lib/types';
 
 interface CalendarPanelProps {
   event: EventDTO;
@@ -23,9 +26,7 @@ interface CalendarPanelProps {
   viewMode: ViewMode;
   spotlightId: string | null;
   previewMatch: ConsensusMatch | null;
-  lang: Lang;
   isDragging: boolean;
-  t: (key: string, vars?: Record<string, string | number>) => string;
   onSetViewMode: (mode: ViewMode) => void;
   onClearSpotlight: () => void;
   onCellDragStart: (key: string) => void;
@@ -35,11 +36,11 @@ interface CalendarPanelProps {
 
 function getHeatmapCellStyle(busyCount: number, respondedCount: number): string {
   if (respondedCount === 0) return 'var(--content)';
-  if (busyCount === 0) return 'color-mix(in srgb, var(--success) 20%, var(--card))';
+  if (busyCount === 0) return 'color-mix(in srgb, var(--success) 18%, var(--card))';
   const ratio = busyCount / respondedCount;
   if (ratio <= 0.34) return 'color-mix(in srgb, var(--warning) 20%, var(--card))';
-  if (ratio <= 0.67) return 'color-mix(in srgb, var(--warning) 42%, var(--card))';
-  return 'color-mix(in srgb, var(--error) 38%, var(--card))';
+  if (ratio <= 0.67) return 'color-mix(in srgb, var(--warning) 40%, var(--card))';
+  return 'color-mix(in srgb, var(--error) 32%, var(--card))';
 }
 
 export function CalendarPanel({
@@ -49,15 +50,14 @@ export function CalendarPanel({
   viewMode,
   spotlightId,
   previewMatch,
-  lang,
   isDragging,
-  t,
   onSetViewMode,
   onClearSpotlight,
   onCellDragStart,
   onCellDragMove,
   onRequireJoin,
 }: CalendarPanelProps) {
+  const { lang, t } = useAppPreferences();
   const [touchMode, setTouchMode] = useState<'paint' | 'inspect'>('paint');
   const [inspectedCellKey, setInspectedCellKey] = useState<string | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{ key: string; x: number; y: number } | null>(null);
@@ -166,7 +166,7 @@ export function CalendarPanel({
       >
         <div className="grid grid-cols-7 gap-1 sm:gap-1.5">
           {desktopDays.map((d, idx) => (
-            <div key={d} className="py-1 text-center text-xs font-semibold text-[var(--muted-foreground)]">
+            <div key={d} className="py-1 text-center text-xs font-semibold text-slate-600 dark:text-slate-400">
               <span className="sm:hidden">{compactDays[idx]}</span>
               <span className="hidden sm:inline">{d}</span>
             </div>
@@ -184,7 +184,7 @@ export function CalendarPanel({
               return (
                 <div
                   key={dateStr}
-                  className="min-h-[54px] sm:min-h-[82px] rounded-lg border border-[var(--card-border)] bg-[var(--content)] opacity-40 p-1 sm:p-1.5 text-xs text-[var(--muted-foreground)]"
+                  className="min-h-[54px] sm:min-h-[82px] rounded-lg border border-slate-200 bg-slate-100/80 text-slate-400 opacity-60 p-1 sm:p-1.5 text-xs dark:border-[#242e3d] dark:bg-[#131922] dark:text-slate-500"
                 >
                   <span className="hidden sm:inline">{monthLabel}</span>
                   {dayNum}
@@ -216,7 +216,9 @@ export function CalendarPanel({
             const isInspected = inspectedCellKey === dateStr;
 
             const cellBg =
-              viewMode === 'heatmap' ? getHeatmapCellStyle(details.busyList.length, details.respondedCount) : 'var(--card)';
+              viewMode === 'heatmap'
+                ? getHeatmapCellStyle(details.busyList.length, details.respondedCount)
+                : 'var(--card)';
 
             let outline = '';
             if (isConfirmed) outline = '2px solid var(--success)';
@@ -240,7 +242,10 @@ export function CalendarPanel({
                 onMouseEnter={(e) => handleCellMouseEnter(e, dateStr)}
                 onMouseMove={(e) => handleCellMouseMove(e, dateStr)}
                 onTouchStart={(e) => handleCellTouchStart(e, dateStr)}
-                className={`min-h-[54px] sm:min-h-[82px] rounded-lg border border-[var(--border)] p-1 sm:p-1.5 cursor-pointer transition-colors relative flex flex-col justify-between hover:border-[var(--link)] ${patternClass}`}
+                className={cx(
+                  'min-h-[54px] sm:min-h-[82px] rounded-lg border border-slate-300 dark:border-[#2c384a] p-1 sm:p-1.5 cursor-pointer transition-colors relative flex flex-col justify-between hover:border-brand-700 dark:hover:border-teal-400',
+                  patternClass
+                )}
                 style={{
                   backgroundColor: cellBg,
                   outline: outline || undefined,
@@ -248,24 +253,24 @@ export function CalendarPanel({
                 }}
               >
                 <div className="flex items-center justify-between gap-0.5">
-                  <span className="text-xs font-semibold text-[var(--foreground)] leading-tight">
+                  <span className="text-xs font-semibold text-slate-900 dark:text-slate-100 leading-tight">
                     <span className="hidden sm:inline">{monthLabel}</span>
                     {dayNum}
                   </span>
                   <div className="flex items-center gap-0.5">
                     {activeInfo?.activeRule && (
-                      <span className="px-0.5 rounded text-xs leading-none font-medium border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)]">
+                      <span className="px-0.5 rounded text-[11px] leading-none font-semibold border border-slate-300 bg-slate-100 text-slate-800 dark:border-[#2c384a] dark:bg-[#1d2634] dark:text-slate-100">
                         ↻
                       </span>
                     )}
                     {activeInfo?.exceptedRule && !activeInfo.isManual && (
-                      <span className="hidden sm:inline px-1 rounded text-xs font-medium border border-[var(--success)] text-[var(--success)] bg-[var(--card)]">
+                      <span className="hidden sm:inline px-1 rounded text-[11px] font-semibold border border-emerald-500 text-emerald-700 bg-white dark:bg-[#161d27] dark:text-emerald-400">
                         Exc
                       </span>
                     )}
                     {activeInfo?.isManual && activeUser && (
                       <span
-                        className="w-1.5 h-1.5 sm:w-2 sm:h-2 rounded-full border border-[var(--foreground)]"
+                        className="w-2 h-2 rounded-full border border-slate-900/40 dark:border-white/50"
                         style={{ backgroundColor: activeUser.color }}
                       />
                     )}
@@ -286,14 +291,21 @@ export function CalendarPanel({
                       );
                     })}
                     {overflow > 0 && (
-                      <div className="text-xs text-[var(--muted-foreground)] leading-none">
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 leading-none">
                         {t('moreCount', { n: overflow })}
                       </div>
                     )}
                   </div>
                 ) : (
                   <div className="mt-1 sm:mt-2 flex items-center justify-between text-xs">
-                    <span className={`font-medium ${details.busyList.length === 0 ? 'text-[var(--success)]' : 'text-[var(--foreground)]'}`}>
+                    <span
+                      className={cx(
+                        'font-semibold',
+                        details.busyList.length === 0
+                          ? 'text-emerald-700 dark:text-emerald-400'
+                          : 'text-slate-900 dark:text-slate-100'
+                      )}
+                    >
                       <span className="sm:hidden">
                         {details.freeList.length}/{details.respondedCount}
                       </span>
@@ -317,27 +329,33 @@ export function CalendarPanel({
     for (let m = event.dayStartMin; m < event.dayEndMin; m += 30) slotMinutes.push(m);
     const dayNames = getDayNames(lang);
 
-    const colTemplate = `52px repeat(${dates.length}, minmax(68px, 1fr))`;
-    const minTableWidth = 52 + dates.length * 68;
+    const colTemplate = `54px repeat(${dates.length}, minmax(68px, 1fr))`;
+    const minTableWidth = 54 + dates.length * 68;
 
     return (
       <div
-        className={`overflow-x-auto ${isDragging ? 'drag-none' : ''}`}
+        className={cx('overflow-x-auto', isDragging && 'drag-none')}
         onMouseLeave={() => setHoverInfo(null)}
         onTouchMove={handleGridTouchMove}
       >
-        <div className="rounded-lg border border-[var(--card-border)] overflow-hidden" style={{ minWidth: `${minTableWidth}px` }}>
-          <div className="grid bg-[var(--content)] border-b border-[var(--border)]" style={{ gridTemplateColumns: colTemplate }}>
-            <div className="sticky left-0 z-10 bg-[var(--content)] px-1.5 py-2 text-xs text-[var(--muted-foreground)] font-medium text-right">
+        <div
+          className="rounded-xl border border-slate-200 dark:border-[#242e3d] overflow-hidden"
+          style={{ minWidth: `${minTableWidth}px` }}
+        >
+          <div
+            className="grid bg-slate-50 border-b border-slate-200 dark:bg-[#131922] dark:border-[#242e3d]"
+            style={{ gridTemplateColumns: colTemplate }}
+          >
+            <div className="sticky left-0 z-10 bg-slate-50 dark:bg-[#131922] px-1.5 py-2 text-xs text-slate-500 dark:text-slate-400 font-medium text-right">
               {t('timeCorner')}
             </div>
             {dates.map((d) => {
               const wd = dayNames[getWeekdayMon0(d)];
               const short = formatShortDate(d, lang);
               return (
-                <div key={d} className="px-1 py-1.5 sm:py-2 text-center border-l border-[var(--card-border)]">
-                  <div className="text-xs font-semibold text-[var(--foreground)]">{wd}</div>
-                  <div className="text-xs text-[var(--muted-foreground)]">{short}</div>
+                <div key={d} className="px-1 py-1.5 sm:py-2 text-center border-l border-slate-200 dark:border-[#242e3d]">
+                  <div className="text-xs font-semibold text-slate-900 dark:text-slate-100">{wd}</div>
+                  <div className="text-xs text-slate-500 dark:text-slate-400">{short}</div>
                 </div>
               );
             })}
@@ -350,9 +368,12 @@ export function CalendarPanel({
               return (
                 <div key={minute} className="grid" style={{ gridTemplateColumns: colTemplate }}>
                   <div
-                    className={`sticky left-0 z-10 bg-[var(--card)] pr-1.5 text-right text-xs text-[var(--muted-foreground)] h-6 flex items-start justify-end -mt-1.5 pt-0.5 border-t ${
-                      isHour ? 'border-[var(--border)] font-medium text-[var(--foreground)]' : 'border-transparent'
-                    }`}
+                    className={cx(
+                      'sticky left-0 z-10 bg-white dark:bg-[#161d27] pr-1.5 text-right text-xs h-6 flex items-start justify-end -mt-1.5 pt-0.5 border-t',
+                      isHour
+                        ? 'border-slate-300 dark:border-[#2c384a] font-medium text-slate-700 dark:text-slate-200'
+                        : 'border-transparent text-slate-500 dark:text-slate-400'
+                    )}
                   >
                     {timeLabel}
                   </div>
@@ -409,9 +430,11 @@ export function CalendarPanel({
                         onMouseEnter={(e) => handleCellMouseEnter(e, key)}
                         onMouseMove={(e) => handleCellMouseMove(e, key)}
                         onTouchStart={(e) => handleCellTouchStart(e, key)}
-                        className={`h-6 border-l border-t ${
-                          isHour ? 'border-t-[var(--border)]' : 'border-t-[var(--card-border)]'
-                        } border-l-[var(--card-border)] relative cursor-crosshair hover:brightness-110 ${ownCls}`}
+                        className={cx(
+                          'h-6 border-l border-t border-l-slate-200 dark:border-l-[#242e3d] relative cursor-crosshair hover:ring-1 hover:ring-inset hover:ring-brand-700/60 dark:hover:ring-teal-400/60',
+                          isHour ? 'border-t-slate-300 dark:border-t-[#2c384a]' : 'border-t-slate-200/70 dark:border-t-[#242e3d]',
+                          ownCls
+                        )}
                         style={{ backgroundColor: cellBg, boxShadow: boxShadow || undefined }}
                       >
                         {viewMode === 'bars' ? (
@@ -433,9 +456,12 @@ export function CalendarPanel({
                           </div>
                         ) : (
                           <div
-                            className={`w-full h-full flex items-center justify-center text-xs ${
-                              details.busyList.length === 0 ? 'text-[var(--success)] font-medium' : 'text-[var(--foreground)]'
-                            }`}
+                            className={cx(
+                              'w-full h-full flex items-center justify-center text-xs',
+                              details.busyList.length === 0
+                                ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                                : 'text-slate-900 dark:text-slate-100 font-medium'
+                            )}
                           >
                             {details.freeList.length}/{details.respondedCount}
                           </div>
@@ -448,13 +474,13 @@ export function CalendarPanel({
                           />
                         )}
                         {!activeInfo?.activeRule && activeInfo?.exceptedRule && !activeInfo.isManual && (
-                          <span className="absolute top-0.5 right-0.5 text-xs leading-none font-bold text-[var(--success)]">
+                          <span className="absolute top-0.5 right-0.5 text-xs leading-none font-bold text-emerald-700 dark:text-emerald-400">
                             •
                           </span>
                         )}
                         {!activeInfo?.activeRule && activeInfo?.isManual && activeUser && (
                           <span
-                            className="absolute bottom-0.5 right-0.5 w-1.5 h-1.5 rounded-sm border border-[var(--foreground)]"
+                            className="absolute bottom-0.5 right-0.5 w-1.5 h-1.5 rounded-sm border border-slate-900/40 dark:border-white/50"
                             style={{ backgroundColor: activeUser.color }}
                           />
                         )}
@@ -491,91 +517,91 @@ export function CalendarPanel({
   const inspectedData = inspectedCellKey ? renderSlotDetails(inspectedCellKey) : null;
 
   return (
-    <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-3 sm:p-3.5 space-y-3 relative">
-      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-[var(--card-border)]">
+    <Card padding="sm" className="space-y-3 relative">
+      <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-[#242e3d]">
         <div className="space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-sm font-semibold text-[var(--foreground)]">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
               {event.mode === 'dateOnly' ? t('monthCalendarTitle') : t('weeklyGridTitle')}
             </h2>
             {spotlightUser && (
-              <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-xs border border-[var(--border)] bg-[var(--content)]">
-                <span className="w-2 h-2 rounded-full" style={{ backgroundColor: spotlightUser.color }} />
-                {t('spotlighting')} <strong>{spotlightUser.name}</strong>
+              <Badge tone="brand" className="gap-1.5 pr-1.5">
+                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: spotlightUser.color }} />
+                <span>
+                  {t('spotlighting')} <strong>{spotlightUser.name}</strong>
+                </span>
                 <button
                   type="button"
                   onClick={onClearSpotlight}
-                  className="ml-0.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)] cursor-pointer"
+                  aria-label="Clear spotlight"
+                  className="ml-0.5 rounded-full p-0.5 hover:bg-brand-100 dark:hover:bg-teal-900/60 cursor-pointer"
                 >
-                  ×
+                  <X className="w-3 h-3" aria-hidden="true" />
                 </button>
-              </span>
+              </Badge>
             )}
           </div>
-          <p className="text-xs text-[var(--muted-foreground)]">
+          <p className="text-xs text-slate-600 dark:text-slate-400">
             <span className="lg:hidden">{touchMode === 'inspect' ? t('calendarInspectHint') : t('calendarHint')}</span>
             <span className="hidden lg:inline">{t('calendarHint')}</span>
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
-          <div className="inline-flex lg:hidden rounded-md border border-[var(--border)] bg-[var(--content)] p-0.5">
+          <div className="inline-flex lg:hidden rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-[#2c384a] dark:bg-[#131922]">
             <button
               type="button"
               onClick={() => {
                 setTouchMode('paint');
                 setInspectedCellKey(null);
               }}
-              className={`px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+              className={cx(
+                'min-h-[36px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer',
                 touchMode === 'paint'
-                  ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                  : 'text-[var(--muted-foreground)] tab-soft-blue'
-              }`}
+                  ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              )}
             >
               {t('mobilePaintMode')}
             </button>
             <button
               type="button"
               onClick={() => setTouchMode('inspect')}
-              className={`px-2 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+              className={cx(
+                'min-h-[36px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer',
                 touchMode === 'inspect'
-                  ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                  : 'text-[var(--muted-foreground)] tab-soft-blue'
-              }`}
+                  ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              )}
             >
               {t('mobileInspectMode')}
             </button>
           </div>
 
-          {isOver8 && (
-            <span
-              className="px-2 py-0.5 rounded text-xs font-medium border border-[var(--warning)] text-[var(--warning)]"
-              style={{ background: 'color-mix(in srgb, var(--warning) 12%, transparent)' }}
-            >
-              {t('autoOver8')}
-            </span>
-          )}
+          {isOver8 && <Badge tone="warning">{t('autoOver8')}</Badge>}
 
-          <div className="inline-flex rounded-md border border-[var(--border)] bg-[var(--content)] p-0.5">
+          <div className="inline-flex rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-[#2c384a] dark:bg-[#131922]">
             <button
               type="button"
               onClick={() => onSetViewMode('bars')}
-              className={`px-2 sm:px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+              className={cx(
+                'min-h-[36px] sm:min-h-[32px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer',
                 viewMode === 'bars'
-                  ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                  : 'text-[var(--muted-foreground)] tab-soft-blue'
-              }`}
+                  ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              )}
             >
               {t('coloredBars')}
             </button>
             <button
               type="button"
               onClick={() => onSetViewMode('heatmap')}
-              className={`px-2 sm:px-2.5 py-1 rounded text-xs font-medium transition-colors cursor-pointer ${
+              className={cx(
+                'min-h-[36px] sm:min-h-[32px] px-2.5 py-1 rounded-md text-xs font-medium transition-colors cursor-pointer',
                 viewMode === 'heatmap'
-                  ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                  : 'text-[var(--muted-foreground)] tab-soft-blue'
-              }`}
+                  ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+              )}
             >
               {t('heatmap')}
             </button>
@@ -586,15 +612,15 @@ export function CalendarPanel({
       {event.mode === 'dateOnly' ? renderDateOnlyGrid() : renderTimeSlotGrid()}
 
       {touchMode === 'inspect' && !inspectedData && (
-        <div className="lg:hidden rounded-lg border border-[var(--border)] bg-[var(--content)] p-2.5 text-xs text-[var(--muted-foreground)]">
+        <Alert kind="info" className="lg:hidden">
           {t('inspectPromptBanner')}
-        </div>
+        </Alert>
       )}
 
       {inspectedData && (
-        <div className="lg:hidden rounded-lg border border-[var(--link)] bg-[var(--content)] p-3 text-xs space-y-2">
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--card-border)] pb-1.5">
-            <span className="font-semibold text-[var(--foreground)]">{inspectedData.headerText}</span>
+        <div className="lg:hidden rounded-xl border border-brand-600 bg-brand-50/40 p-3 text-xs space-y-2 dark:border-teal-700 dark:bg-[#131922]">
+          <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-[#242e3d] pb-2">
+            <span className="font-semibold text-slate-900 dark:text-slate-100">{inspectedData.headerText}</span>
             <div className="flex items-center gap-2 shrink-0">
               <button
                 type="button"
@@ -602,34 +628,35 @@ export function CalendarPanel({
                   setTouchMode('paint');
                   setInspectedCellKey(null);
                 }}
-                className="text-xs text-[var(--link)] hover:underline cursor-pointer"
+                className="text-xs font-medium text-brand-700 dark:text-teal-400 hover:underline cursor-pointer"
               >
                 {t('switchToPaintLink')}
               </button>
               <button
                 type="button"
                 onClick={() => setInspectedCellKey(null)}
-                className="text-[var(--muted-foreground)] hover:text-[var(--foreground)] font-bold px-1 cursor-pointer"
+                aria-label={t('cancelBtn')}
+                className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200/70 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-[#1d2634] dark:hover:text-slate-100 cursor-pointer"
               >
-                ×
+                <X className="w-3.5 h-3.5" aria-hidden="true" />
               </button>
             </div>
           </div>
-          <div className="text-xs text-[var(--muted-foreground)]">
-            <span className="font-medium text-[var(--success)]">
+          <div className="text-xs text-slate-600 dark:text-slate-400">
+            <span className="font-semibold text-emerald-700 dark:text-emerald-400">
               {t('tooltipFreeHeader', {
                 free: inspectedData.details.freeList.length,
                 total: inspectedData.details.respondedCount,
               })}
             </span>{' '}
-            <span>{inspectedData.freeText}</span>
+            <span className="text-slate-800 dark:text-slate-200">{inspectedData.freeText}</span>
           </div>
           <div>
-            <div className="text-xs font-medium text-[var(--warning)]">
+            <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">
               {t('tooltipBusyHeader', { n: inspectedData.details.busyList.length })}
             </div>
             {inspectedData.details.busyList.length === 0 ? (
-              <div className="text-xs text-[var(--success)] font-medium mt-1">
+              <div className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mt-1">
                 {t('tooltipAllFree', { n: inspectedData.details.respondedCount })}
               </div>
             ) : (
@@ -638,9 +665,11 @@ export function CalendarPanel({
                   <div key={participant.id} className="flex items-center justify-between gap-3 text-xs">
                     <span className="flex items-center gap-1.5 min-w-0">
                       <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: participant.color }} />
-                      <span className="truncate text-[var(--foreground)]">{participant.name}</span>
+                      <span className="truncate text-slate-900 dark:text-slate-100">{participant.name}</span>
                     </span>
-                    <span className="text-[var(--muted-foreground)] shrink-0">{[...new Set(reasons)].join(', ')}</span>
+                    <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                      {[...new Set(reasons)].join(', ')}
+                    </span>
                   </div>
                 ))}
               </div>
@@ -649,34 +678,34 @@ export function CalendarPanel({
         </div>
       )}
 
-      <div className="flex flex-wrap items-center gap-3 pt-2.5 border-t border-[var(--card-border)] text-xs">
+      <div className="flex flex-wrap items-center gap-3 pt-2.5 border-t border-slate-200 dark:border-[#242e3d] text-xs">
         {viewMode === 'bars' ? (
           responded.slice(0, 10).map((p) => (
-            <span key={p.id} className="inline-flex items-center gap-1 text-xs text-[var(--muted-foreground)]">
+            <span key={p.id} className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
               <span className="w-2.5 h-2.5 rounded-sm" style={{ backgroundColor: p.color }} />
               {p.name}
             </span>
           ))
         ) : (
           <>
-            <span className="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
               <span
-                className="w-3 h-3 rounded border border-[var(--success)]"
-                style={{ backgroundColor: 'color-mix(in srgb, var(--success) 20%, var(--card))' }}
+                className="w-3 h-3 rounded border border-emerald-500"
+                style={{ backgroundColor: 'color-mix(in srgb, var(--success) 18%, var(--card))' }}
               />
               {t('legendAllFree')}
             </span>
-            <span className="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
               <span
-                className="w-3 h-3 rounded border border-[var(--warning)]"
+                className="w-3 h-3 rounded border border-amber-500"
                 style={{ backgroundColor: 'color-mix(in srgb, var(--warning) 28%, var(--card))' }}
               />
               {t('legendPartialBusy')}
             </span>
-            <span className="inline-flex items-center gap-1.5 text-xs text-[var(--muted-foreground)]">
+            <span className="inline-flex items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
               <span
-                className="w-3 h-3 rounded border border-[var(--error)]"
-                style={{ backgroundColor: 'color-mix(in srgb, var(--error) 38%, var(--card))' }}
+                className="w-3 h-3 rounded border border-red-500"
+                style={{ backgroundColor: 'color-mix(in srgb, var(--error) 32%, var(--card))' }}
               />
               {t('legendMostBusy')}
             </span>
@@ -686,30 +715,30 @@ export function CalendarPanel({
 
       {hoverInfo && tooltipData && typeof window !== 'undefined' && (
         <div
-          className="hidden lg:block fixed z-50 pointer-events-none w-64 rounded-lg bg-[var(--card)] border border-[var(--border)] p-2.5 text-xs space-y-1.5"
+          className="hidden lg:block fixed z-50 pointer-events-none w-64 rounded-xl bg-white border border-slate-200 shadow-lg p-3 text-xs space-y-1.5 dark:bg-[#161d27] dark:border-[#2c384a]"
           style={{
             left: `${Math.min(window.innerWidth - 270, hoverInfo.x + 14)}px`,
             top: `${Math.min(window.innerHeight - 210, hoverInfo.y + 14)}px`,
           }}
         >
-          <div className="font-semibold text-[var(--foreground)] border-b border-[var(--card-border)] pb-1">
+          <div className="font-semibold text-slate-900 dark:text-slate-100 border-b border-slate-200 dark:border-[#242e3d] pb-1.5">
             {tooltipData.headerText}
           </div>
-          <div className="text-xs text-[var(--muted-foreground)]">
-            <span className="font-medium text-[var(--success)]">
+          <div className="text-xs text-slate-600 dark:text-slate-400">
+            <span className="font-semibold text-emerald-700 dark:text-emerald-400">
               {t('tooltipFreeHeader', {
                 free: tooltipData.details.freeList.length,
                 total: tooltipData.details.respondedCount,
               })}
             </span>{' '}
-            <span>{tooltipData.freeText}</span>
+            <span className="text-slate-800 dark:text-slate-200">{tooltipData.freeText}</span>
           </div>
           <div>
-            <div className="text-xs font-medium text-[var(--warning)]">
+            <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">
               {t('tooltipBusyHeader', { n: tooltipData.details.busyList.length })}
             </div>
             {tooltipData.details.busyList.length === 0 ? (
-              <div className="text-xs text-[var(--success)] font-medium mt-1">
+              <div className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mt-1">
                 {t('tooltipAllFree', { n: tooltipData.details.respondedCount })}
               </div>
             ) : (
@@ -718,19 +747,21 @@ export function CalendarPanel({
                   <div key={participant.id} className="flex items-center justify-between gap-3 text-xs">
                     <span className="flex items-center gap-1.5 min-w-0">
                       <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: participant.color }} />
-                      <span className="truncate text-[var(--foreground)]">{participant.name}</span>
+                      <span className="truncate text-slate-900 dark:text-slate-100">{participant.name}</span>
                     </span>
-                    <span className="text-[var(--muted-foreground)] shrink-0">{[...new Set(reasons)].join(', ')}</span>
+                    <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                      {[...new Set(reasons)].join(', ')}
+                    </span>
                   </div>
                 ))}
               </div>
             )}
           </div>
-          <div className="pt-1 border-t border-[var(--card-border)] text-xs text-[var(--muted-foreground)]">
+          <div className="pt-1.5 border-t border-slate-200 dark:border-[#242e3d] text-xs text-slate-500 dark:text-slate-400">
             {tooltipHint}
           </div>
         </div>
       )}
-    </div>
+    </Card>
   );
 }
