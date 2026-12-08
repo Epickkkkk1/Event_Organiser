@@ -223,18 +223,24 @@ describe('SQLite Persistence & Server-Side Privacy', () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syncslot-test-'));
   const tempDb = path.join(tempDir, 'test.db');
   const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const prevSupabaseUrl = process.env.SUPABASE_URL;
   const prevServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const prevSecretKey = process.env.SUPABASE_SECRET_KEY;
 
   beforeAll(() => {
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SECRET_KEY;
     process.env.EVENTS_DB_PATH = tempDb;
   });
 
   afterAll(() => {
     delete process.env.EVENTS_DB_PATH;
     if (prevUrl !== undefined) process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+    if (prevSupabaseUrl !== undefined) process.env.SUPABASE_URL = prevSupabaseUrl;
     if (prevServiceKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
+    if (prevSecretKey !== undefined) process.env.SUPABASE_SECRET_KEY = prevSecretKey;
     try {
       fs.rmSync(tempDir, { recursive: true, force: true });
     } catch {

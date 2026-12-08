@@ -347,7 +347,9 @@ describe('Discord API Routes & Open Graph Metadata', () => {
 
   beforeAll(() => {
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SECRET_KEY;
     process.env.EVENTS_DB_PATH = tempDb;
     process.env.SESSION_SECRET = 'vitest-discord-routes-secret';
     delete process.env.DISCORD_CLIENT_ID;
@@ -364,7 +366,9 @@ describe('Discord API Routes & Open Graph Metadata', () => {
       ENABLE_DEV_AUTH: 'true',
     };
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SECRET_KEY;
     delete process.env.DISCORD_CLIENT_ID;
     delete process.env.DISCORD_CLIENT_SECRET;
     delete process.env.DISCORD_BOT_TOKEN;

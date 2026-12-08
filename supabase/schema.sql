@@ -112,7 +112,7 @@ CREATE TABLE IF NOT EXISTS public.event_signals (
 
 -- Enable Row Level Security (RLS) on all tables.
 -- users, user_routines, events, participants, and recurring_rules have NO anon policies so direct client
--- access is completely blocked (only the Next.js server uses SUPABASE_SERVICE_ROLE_KEY).
+-- access is completely blocked (only the Next.js server uses SUPABASE_SECRET_KEY / legacy SUPABASE_SERVICE_ROLE_KEY).
 ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.user_routines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.events ENABLE ROW LEVEL SECURITY;

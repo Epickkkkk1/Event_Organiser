@@ -6,17 +6,25 @@ declare global {
   var __supabaseAdminKey: string | undefined;
 }
 
+export function getSupabaseServerUrl(): string {
+  return (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+}
+
+export function getSupabaseSecretKey(): string {
+  return (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+}
+
 function getAdminClient(): SupabaseClient {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceKey) {
+  const url = getSupabaseServerUrl();
+  const secretKey = getSupabaseSecretKey();
+  if (!url || !secretKey) {
     throw new Error('Supabase environment variables are not configured');
   }
-  const cacheKey = `${url}|${serviceKey}`;
+  const cacheKey = `${url}|${secretKey}`;
   if (globalThis.__supabaseAdmin && globalThis.__supabaseAdminKey === cacheKey) {
     return globalThis.__supabaseAdmin;
   }
-  const client = createClient(url, serviceKey, {
+  const client = createClient(url, secretKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,

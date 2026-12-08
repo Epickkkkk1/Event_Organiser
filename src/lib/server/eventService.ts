@@ -35,7 +35,7 @@ import type {
   UserRoutineRow,
   UserRow,
 } from './repoTypes';
-import { getSupabaseRepo } from './supabaseRepo';
+import { getSupabaseRepo, getSupabaseSecretKey, getSupabaseServerUrl } from './supabaseRepo';
 
 export class ServiceError extends Error {
   status: number;
@@ -60,7 +60,7 @@ export type DashboardEventDTO = EventDTO & {
 };
 
 export function isSupabaseConfigured(): boolean {
-  return Boolean(process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY);
+  return Boolean(getSupabaseServerUrl() && getSupabaseSecretKey());
 }
 
 export async function getRepo(): Promise<EventRepository> {
