@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
 import {
+  filterAllowedGuilds,
   getSessionFromRequest,
   isDevAuthEnabled,
   isDiscordOAuthConfigured,
@@ -32,7 +33,7 @@ export async function GET(req: Request) {
 
     const payload: AuthMeDTO = {
       user,
-      guilds,
+      guilds: filterAllowedGuilds(guilds),
       discordConfigured: isDiscordOAuthConfigured(),
       devAuthEnabled: isDevAuthEnabled(),
     };

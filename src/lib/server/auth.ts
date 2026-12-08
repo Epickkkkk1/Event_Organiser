@@ -207,14 +207,25 @@ export function isDevAuthEnabled(): boolean {
   return !isDiscordOAuthConfigured();
 }
 
-export function isGuildAllowedByApp(userGuildIds: string[]): boolean {
+export function getAllowedGuildIds(): string[] {
   const raw = process.env.DISCORD_ALLOWED_GUILD_IDS;
-  if (!raw || !raw.trim()) return true;
-  const allowed = raw
+  if (!raw || !raw.trim()) return [];
+  return raw
     .split(',')
     .map((id) => id.trim())
     .filter(Boolean);
+}
+
+export function isGuildAllowedByApp(userGuildIds: string[]): boolean {
+  const allowed = getAllowedGuildIds();
   if (allowed.length === 0) return true;
   const userSet = new Set(userGuildIds);
   return allowed.some((id) => userSet.has(id));
+}
+
+export function filterAllowedGuilds<T extends { id: string }>(guilds: T[]): T[] {
+  const allowed = getAllowedGuildIds();
+  if (allowed.length === 0) return guilds;
+  const allowedSet = new Set(allowed);
+  return guilds.filter((g) => allowedSet.has(g.id));
 }

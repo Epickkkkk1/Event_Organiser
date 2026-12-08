@@ -17,6 +17,7 @@ import type {
   ViewMode,
 } from '../types';
 import {
+  filterAllowedGuilds,
   generateToken,
   parseTokenHashes,
   parseUserGuildsJson,
@@ -210,9 +211,9 @@ export async function resolveSessionGuilds(
   const user = await repo.getUserById(session.userId);
   const dbGuilds = parseUserGuildsJson(user?.guilds_json);
   if (dbGuilds.length > 0) {
-    return dbGuilds;
+    return filterAllowedGuilds(dbGuilds);
   }
-  return session.guilds;
+  return filterAllowedGuilds(session.guilds);
 }
 
 export function assertGuildAccess(
@@ -320,7 +321,7 @@ export async function createEvent(
     const rawGuildId = typeof input.discordGuildId === 'string' ? input.discordGuildId.trim() : '';
     if (rawGuildId) {
       const dbGuilds = parseUserGuildsJson(user.guilds_json);
-      const userGuilds = dbGuilds.length > 0 ? dbGuilds : session.guilds;
+      const userGuilds = filterAllowedGuilds(dbGuilds.length > 0 ? dbGuilds : session.guilds);
       const matchedGuild = userGuilds.find((g) => g.id === rawGuildId);
       if (!matchedGuild) {
         throw new ServiceError(403, 'GUILD_RESTRICTED', 'You must be a member of the selected Discord server');

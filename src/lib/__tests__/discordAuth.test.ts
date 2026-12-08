@@ -173,7 +173,10 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
       }
       if (url === 'https://discord.com/api/users/@me/guilds') {
         return new Response(
-          JSON.stringify([{ id: 'guild-allowed', name: 'Allowed Guild', icon: null, permissions: '8' }]),
+          JSON.stringify([
+            { id: 'guild-allowed', name: 'Allowed Guild', icon: null, permissions: '8' },
+            { id: 'guild-other-hidden', name: 'Hidden Other Guild', icon: null, permissions: '0' },
+          ]),
           { status: 200 }
         );
       }
@@ -215,6 +218,7 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
     expect(meJson.user.globalName).toBe('Alice D.');
     expect(meJson.user.avatarUrl).toBe('https://cdn.discordapp.com/avatars/555000111222/avhash123.png');
     expect(meJson.guilds).toHaveLength(1);
+    expect(meJson.guilds[0].id).toBe('guild-allowed');
   });
 
   it('persists user_routines via /api/me/routines and applies them on participant join', async () => {

@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
   createSessionCookieValue,
+  filterAllowedGuilds,
   isDiscordOAuthConfigured,
   isGuildAllowedByApp,
   isSecureRequest,
@@ -170,6 +171,7 @@ export async function GET(req: Request) {
       return redirectAndClearState('/account?error=guild_not_allowed');
     }
 
+    const allowedGuilds = filterAllowedGuilds(guilds);
     const avatarUrl = buildDiscordAvatarUrl(discordUser);
     const repo = await getRepo();
     await repo.upsertUser({
@@ -177,7 +179,7 @@ export async function GET(req: Request) {
       username: discordUser.username,
       global_name: discordUser.global_name ?? null,
       avatar_url: avatarUrl,
-      guilds_json: JSON.stringify(guilds),
+      guilds_json: JSON.stringify(allowedGuilds),
       updated_at: Date.now(),
     });
 
