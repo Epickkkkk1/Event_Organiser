@@ -13,9 +13,16 @@ interface ConfirmSliceModalProps {
   candidate: ConsensusMatch;
   onClose: () => void;
   onPickKeys: (keys: string[]) => void | Promise<void>;
+  onPublished?: () => void | Promise<void>;
 }
 
-export function ConfirmSliceModal({ event, candidate, onClose, onPickKeys }: ConfirmSliceModalProps) {
+export function ConfirmSliceModal({
+  event,
+  candidate,
+  onClose,
+  onPickKeys,
+  onPublished,
+}: ConfirmSliceModalProps) {
   const { lang, t } = useAppPreferences();
   const [botConfigured, setBotConfigured] = useState(false);
   const [guildInfo, setGuildInfo] = useState<DiscordGuildChannels | null>(null);
@@ -66,7 +73,7 @@ export function ConfirmSliceModal({ event, candidate, onClose, onPickKeys }: Con
     try {
       await onPickKeys(keys);
       if (botConfigured && event.discordGuildId && publishDiscordEvent) {
-        await fetch(`/api/events/${event.id}/discord/publish`, {
+        const res = await fetch(`/api/events/${event.id}/discord/publish`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           credentials: 'include',
@@ -77,6 +84,9 @@ export function ConfirmSliceModal({ event, candidate, onClose, onPickKeys }: Con
             postAnnouncement: Boolean(postAnnouncement && event.discordChannelId),
           }),
         }).catch(() => null);
+        if (res?.ok && onPublished) {
+          await onPublished();
+        }
       }
     } finally {
       setSubmitting(false);

@@ -1,16 +1,22 @@
 import { NextResponse } from 'next/server';
 import { PRESET_COLORS } from '@/lib/colors';
 import { getTodayDateStr } from '@/lib/dates';
+import { isDiscordBotConfigured } from '@/lib/server/discordApi';
 import {
   getConfirmedEventBusyBlocksByUser,
   getRepo,
   resolveSessionGuilds,
+  syncDiscordInterestedUsers,
   toUserBusyBlockDTO,
   toUserRoutineDTO,
 } from '@/lib/server/eventService';
 import { handleRouteError, requireSessionFromRequest } from '@/lib/server/http';
 import type { UserBusyBlockRow, UserRoutineRow } from '@/lib/server/repoTypes';
-import type { CommunityCalendarMemberDTO, CommunityCalendarResponseDTO } from '@/lib/types';
+import type {
+  CommunityCalendarMemberDTO,
+  CommunityCalendarResponseDTO,
+  ConfirmedWindow,
+} from '@/lib/types';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -59,6 +65,34 @@ export async function GET(req: Request) {
     const repo = await getRepo();
     const guilds = await resolveSessionGuilds(session);
     const guildIds = guilds.map((g) => g.id);
+
+    if (isDiscordBotConfigured()) {
+      const viewerEvents = await repo.listEventsForUser(session.userId, guildIds);
+      const linkedConfirmed = viewerEvents.filter((ev) => {
+        if (
+          ev.status !== 'confirmed' ||
+          !ev.discord_guild_id ||
+          !ev.discord_scheduled_event_id ||
+          !ev.confirmed_json
+        ) {
+          return false;
+        }
+        try {
+          const parsed = JSON.parse(ev.confirmed_json) as ConfirmedWindow | null;
+          if (!parsed?.dateStart || !parsed?.dateEnd) return false;
+          return parsed.dateEnd >= monthStart && parsed.dateStart <= monthEnd;
+        } catch {
+          return false;
+        }
+      });
+
+      if (linkedConfirmed.length > 0) {
+        await Promise.all(
+          linkedConfirmed.map((ev) => syncDiscordInterestedUsers(ev.id, { silent: true }))
+        );
+      }
+    }
+
     const userRows = await repo.listUsersSharingGuilds(session.userId, guildIds);
 
     const userIds = userRows.map((u) => u.id);

@@ -27,7 +27,12 @@ import {
   verifyParticipantToken,
   type SessionPayload,
 } from './auth';
-import { deleteScheduledEvent, isDiscordBotConfigured } from './discordApi';
+import {
+  DiscordApiError,
+  deleteScheduledEvent,
+  isDiscordBotConfigured,
+  listScheduledEventUsers,
+} from './discordApi';
 import type {
   EventRepository,
   EventRow,
@@ -735,7 +740,7 @@ export async function getSanitizedEvent(
 
 export async function getAuthorizedEvent(eventId: string, auth: ViewerAuth): Promise<EventResponseDTO> {
   const repo = await getRepo();
-  const rawEvent = await repo.getEventById(eventId);
+  let rawEvent = await repo.getEventById(eventId);
   if (!rawEvent) {
     throw new ServiceError(404, 'EVENT_NOT_FOUND', 'Event not found');
   }
@@ -744,6 +749,14 @@ export async function getAuthorizedEvent(eventId: string, auth: ViewerAuth): Pro
   }
   const resolvedGuilds = await resolveSessionGuilds(auth.session);
   assertGuildAccess(rawEvent, auth.session, resolvedGuilds);
+
+  if (rawEvent.discord_guild_id && rawEvent.discord_scheduled_event_id && isDiscordBotConfigured()) {
+    const syncRes = await syncDiscordInterestedUsers(rawEvent.id, { silent: true });
+    if (!syncRes.skipped && (syncRes.added > 0 || syncRes.removed > 0 || syncRes.upgraded > 0)) {
+      rawEvent = (await repo.getEventById(eventId)) ?? rawEvent;
+    }
+  }
+
   return buildSanitizedEvent(repo, rawEvent, auth, resolvedGuilds);
 }
 
@@ -1209,6 +1222,13 @@ export async function updateParticipant(
     Date.now()
   );
 
+  if (isSelfMutation) {
+    const existingTokens = parseTokenHashes(pRow.edit_tokens_json);
+    if (existingTokens.length === 1 && existingTokens[0] === DISCORD_SYNC_TOKEN_MARKER) {
+      await repo.updateParticipantTokens(participantId, JSON.stringify([sha256(generateToken())]));
+    }
+  }
+
   await repo.notifyEventUpdated(eventId);
   return (await getSanitizedEvent(eventId, auth))!;
 }
@@ -1255,4 +1275,225 @@ export async function deleteEvent(
   }
 
   await repo.deleteEvent(eventId);
+}
+
+export const DISCORD_SYNC_TOKEN_MARKER = 'discord_interested_sync';
+const DISCORD_AUTO_SYNC_TTL_MS = 60_000;
+const lastDiscordSyncByEvent = new Map<string, number>();
+
+export function resetDiscordSyncCacheForTests(): void {
+  lastDiscordSyncByEvent.clear();
+}
+
+export interface DiscordInterestedSyncResult {
+  skipped: boolean;
+  added: number;
+  removed: number;
+  upgraded: number;
+  interestedCount: number;
+}
+
+async function recomputeConfirmedWindowCounts(repo: EventRepository, rawEvent: EventRow): Promise<void> {
+  if (rawEvent.status !== 'confirmed' || !rawEvent.confirmed_json) return;
+  const confirmed = safeParseJson<ConfirmedWindow | null>(rawEvent.confirmed_json, null);
+  if (!confirmed || !Array.isArray(confirmed.keys) || confirmed.keys.length === 0) return;
+
+  const fullState = await buildSanitizedEvent(repo, rawEvent, {});
+  const responded = fullState.participants.filter((p) => p.status === 'responded');
+  const busyNames: string[] = [];
+
+  for (const p of responded) {
+    const busyHere = confirmed.keys.some(
+      (k) => getParticipantCellInfo(rawEvent.mode, p, k, p.id, 'Busy', 'Recurring').isBusy
+    );
+    if (busyHere) busyNames.push(p.name);
+  }
+
+  const nextFreeCount = responded.length - busyNames.length;
+  const nextRespondedCount = responded.length;
+  if (
+    confirmed.freeCount === nextFreeCount &&
+    confirmed.respondedCount === nextRespondedCount &&
+    confirmed.busyNames.join(',') === busyNames.join(',')
+  ) {
+    return;
+  }
+
+  const nextConfirmed: ConfirmedWindow = {
+    ...confirmed,
+    freeCount: nextFreeCount,
+    respondedCount: nextRespondedCount,
+    busyNames,
+  };
+  await repo.updateEventConfirmed(
+    rawEvent.id,
+    'confirmed',
+    JSON.stringify(nextConfirmed),
+    Date.now()
+  );
+}
+
+/**
+ * Sync users who clicked "Interested" on the linked Discord Scheduled Event into
+ * SyncSlot participants. Adding/removing sync-only users automatically updates
+ * confirmed busy blocking across other events and the group calendar.
+ */
+export async function syncDiscordInterestedUsers(
+  eventId: string,
+  options?: { force?: boolean; silent?: boolean }
+): Promise<DiscordInterestedSyncResult> {
+  const emptyResult: DiscordInterestedSyncResult = {
+    skipped: true,
+    added: 0,
+    removed: 0,
+    upgraded: 0,
+    interestedCount: 0,
+  };
+
+  if (!isDiscordBotConfigured()) {
+    return emptyResult;
+  }
+
+  const repo = await getRepo();
+  const rawEvent = await repo.getEventById(eventId);
+  if (!rawEvent || !rawEvent.discord_guild_id || !rawEvent.discord_scheduled_event_id) {
+    return emptyResult;
+  }
+
+  const now = Date.now();
+  const lastSync = lastDiscordSyncByEvent.get(eventId) ?? 0;
+  if (!options?.force && now - lastSync < DISCORD_AUTO_SYNC_TTL_MS) {
+    return emptyResult;
+  }
+  lastDiscordSyncByEvent.set(eventId, now);
+
+  let interestedUsers;
+  try {
+    interestedUsers = await listScheduledEventUsers(
+      rawEvent.discord_guild_id,
+      rawEvent.discord_scheduled_event_id
+    );
+  } catch (err) {
+    if (options?.silent) {
+      console.warn('Silent Discord Interested sync failed:', err);
+      return emptyResult;
+    }
+    if (err instanceof DiscordApiError && err.status === 404) {
+      throw new ServiceError(
+        404,
+        'DISCORD_EVENT_NOT_FOUND',
+        'The linked Discord event was not found'
+      );
+    }
+    throw err;
+  }
+
+  const existingParticipants = await repo.getParticipantsByEventId(eventId);
+  const byDiscordId = new Map<string, ParticipantRow>();
+  for (const p of existingParticipants) {
+    if (p.discord_user_id) {
+      byDiscordId.set(p.discord_user_id, p);
+    }
+  }
+
+  const interestedIds = new Set(interestedUsers.map((u) => u.id));
+  let added = 0;
+  let removed = 0;
+  let upgraded = 0;
+  let count = existingParticipants.length;
+
+  for (const u of interestedUsers) {
+    const displayName =
+      (u.nick || u.globalName || u.username).trim().slice(0, 40) || u.username;
+
+    let userRow = await repo.getUserById(u.id);
+    if (!userRow) {
+      userRow = await repo.upsertUser({
+        id: u.id,
+        username: u.username,
+        global_name: u.globalName,
+        avatar_url: u.avatarUrl,
+        guilds_json: JSON.stringify([
+          {
+            id: rawEvent.discord_guild_id,
+            name: rawEvent.discord_guild_name || 'Discord Server',
+            icon: null,
+            permissions: '0',
+          },
+        ]),
+      });
+    }
+
+    const existing = byDiscordId.get(u.id);
+    if (!existing) {
+      const color = userRow.default_color || PRESET_COLORS[count % PRESET_COLORS.length];
+      const nextStatus: ParticipantStatus =
+        rawEvent.status === 'confirmed' ? 'responded' : 'pending';
+      try {
+        await repo.insertParticipant({
+          id: nanoid(10),
+          event_id: eventId,
+          name: displayName,
+          color,
+          status: nextStatus,
+          required_by_host: 0,
+          pin_hash: null,
+          edit_tokens_json: JSON.stringify([DISCORD_SYNC_TOKEN_MARKER]),
+          manual_busy_json: '[]',
+          discord_user_id: u.id,
+          avatar_url: u.avatarUrl,
+          created_at: Date.now(),
+        });
+        added += 1;
+        count += 1;
+      } catch (err) {
+        if (!isUniqueConstraintError(err)) throw err;
+      }
+    } else if (rawEvent.status === 'confirmed' && existing.status === 'pending') {
+      await repo.updateParticipantAndRules(
+        eventId,
+        existing.id,
+        {
+          name: existing.name,
+          color: existing.color,
+          status: 'responded',
+          required_by_host: existing.required_by_host,
+          manual_busy_json: existing.manual_busy_json,
+        },
+        undefined,
+        Date.now()
+      );
+      upgraded += 1;
+    }
+  }
+
+  for (const p of existingParticipants) {
+    if (!p.discord_user_id) continue;
+    if (p.id === rawEvent.host_participant_id) continue;
+    if (interestedIds.has(p.discord_user_id)) continue;
+
+    const tokens = parseTokenHashes(p.edit_tokens_json);
+    const manualBusy = safeParseJson<string[]>(p.manual_busy_json, []);
+    if (
+      tokens.length === 1 &&
+      tokens[0] === DISCORD_SYNC_TOKEN_MARKER &&
+      manualBusy.length === 0
+    ) {
+      await repo.deleteParticipant(eventId, p.id, Date.now());
+      removed += 1;
+    }
+  }
+
+  if (added > 0 || removed > 0 || upgraded > 0) {
+    await recomputeConfirmedWindowCounts(repo, rawEvent);
+    await repo.notifyEventUpdated(eventId);
+  }
+
+  return {
+    skipped: false,
+    added,
+    removed,
+    upgraded,
+    interestedCount: interestedUsers.length,
+  };
 }

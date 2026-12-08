@@ -20,6 +20,27 @@ export interface DiscordGuildChannelsResult {
   voiceChannels: DiscordChannelSummary[];
 }
 
+export interface DiscordScheduledEventSummary {
+  id: string;
+  guildId: string;
+  name: string;
+  description: string;
+  scheduledStartTime: string;
+  scheduledEndTime: string | null;
+  status: number;
+  entityType: number;
+  userCount: number | null;
+  url: string;
+}
+
+export interface DiscordInterestedUser {
+  id: string;
+  username: string;
+  globalName: string | null;
+  nick: string | null;
+  avatarUrl: string;
+}
+
 export class DiscordApiError extends Error {
   status: number;
   code: number | string;
@@ -393,4 +414,180 @@ export async function deleteScheduledEvent(
     `/guilds/${encodeURIComponent(guildId)}/scheduled-events/${encodeURIComponent(scheduledEventId)}`,
     { method: 'DELETE' }
   );
+}
+
+/** Build a Discord CDN avatar URL for a user returned by the Discord REST API. */
+export function buildDiscordAvatarUrl(user: {
+  id: string;
+  avatar?: string | null;
+  discriminator?: string;
+}): string {
+  if (user.avatar) {
+    return `https://cdn.discordapp.com/avatars/${user.id}/${user.avatar}.png`;
+  }
+  if (user.discriminator && user.discriminator !== '0') {
+    const idx = Number(user.discriminator) % 5;
+    return `https://cdn.discordapp.com/embed/avatars/${Number.isFinite(idx) ? idx : 0}.png`;
+  }
+  try {
+    const idx = Number((BigInt(user.id) >> 22n) % 6n);
+    return `https://cdn.discordapp.com/embed/avatars/${idx}.png`;
+  } catch {
+    return 'https://cdn.discordapp.com/embed/avatars/0.png';
+  }
+}
+
+/** Parse a `https://discord.com/events/{guildId}/{scheduledEventId}` URL. */
+export function parseDiscordEventUrl(
+  input: string
+): { guildId: string; scheduledEventId: string } | null {
+  const trimmed = input.trim();
+  if (!trimmed) return null;
+  try {
+    const url = new URL(trimmed);
+    const host = url.hostname.toLowerCase();
+    if (
+      host !== 'discord.com' &&
+      host !== 'www.discord.com' &&
+      host !== 'ptb.discord.com' &&
+      host !== 'canary.discord.com' &&
+      host !== 'discordapp.com' &&
+      host !== 'www.discordapp.com'
+    ) {
+      return null;
+    }
+    const parts = url.pathname.replace(/\/+$/, '').split('/').filter(Boolean);
+    if (parts.length !== 3 || parts[0] !== 'events') return null;
+    const [, guildId, scheduledEventId] = parts;
+    if (!/^\d{5,30}$/.test(guildId) || !/^\d{5,30}$/.test(scheduledEventId)) {
+      return null;
+    }
+    return { guildId, scheduledEventId };
+  } catch {
+    return null;
+  }
+}
+
+interface RawDiscordScheduledEvent {
+  id?: string;
+  guild_id?: string;
+  name?: string;
+  description?: string | null;
+  scheduled_start_time?: string;
+  scheduled_end_time?: string | null;
+  status?: number;
+  entity_type?: number;
+  user_count?: number | null;
+}
+
+function mapScheduledEvent(
+  guildId: string,
+  raw: RawDiscordScheduledEvent
+): DiscordScheduledEventSummary {
+  const id = String(raw.id || '');
+  const gId = String(raw.guild_id || guildId);
+  return {
+    id,
+    guildId: gId,
+    name: typeof raw.name === 'string' ? raw.name : 'Discord Event',
+    description: typeof raw.description === 'string' ? raw.description : '',
+    scheduledStartTime: typeof raw.scheduled_start_time === 'string' ? raw.scheduled_start_time : '',
+    scheduledEndTime:
+      typeof raw.scheduled_end_time === 'string' ? raw.scheduled_end_time : null,
+    status: typeof raw.status === 'number' ? raw.status : 1,
+    entityType: typeof raw.entity_type === 'number' ? raw.entity_type : 3,
+    userCount: typeof raw.user_count === 'number' ? raw.user_count : null,
+    url: `https://discord.com/events/${gId}/${id}`,
+  };
+}
+
+/** List scheduled (status 1) or active (status 2) Guild Scheduled Events sorted by start time. */
+export async function listGuildScheduledEvents(
+  guildId: string
+): Promise<DiscordScheduledEventSummary[]> {
+  const raw = await discordBotRequest<RawDiscordScheduledEvent[]>(
+    `/guilds/${encodeURIComponent(guildId)}/scheduled-events?with_user_count=true`
+  );
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .filter((e) => e && typeof e.id === 'string' && (e.status === 1 || e.status === 2))
+    .map((e) => mapScheduledEvent(guildId, e))
+    .sort((a, b) => a.scheduledStartTime.localeCompare(b.scheduledStartTime));
+}
+
+/** Fetch a single Guild Scheduled Event by ID. */
+export async function getGuildScheduledEvent(
+  guildId: string,
+  scheduledEventId: string
+): Promise<DiscordScheduledEventSummary> {
+  const raw = await discordBotRequest<RawDiscordScheduledEvent>(
+    `/guilds/${encodeURIComponent(guildId)}/scheduled-events/${encodeURIComponent(
+      scheduledEventId
+    )}?with_user_count=true`
+  );
+  return mapScheduledEvent(guildId, raw);
+}
+
+interface RawScheduledEventUserEntry {
+  user?: {
+    id?: string;
+    username?: string;
+    global_name?: string | null;
+    avatar?: string | null;
+    discriminator?: string;
+    bot?: boolean;
+  };
+  member?: {
+    nick?: string | null;
+  } | null;
+}
+
+/** Fetch non-bot users who clicked "Interested" on a Discord Guild Scheduled Event (paginated). */
+export async function listScheduledEventUsers(
+  guildId: string,
+  scheduledEventId: string,
+  maxPages = 5
+): Promise<DiscordInterestedUser[]> {
+  const seen = new Set<string>();
+  const users: DiscordInterestedUser[] = [];
+  let after: string | null = null;
+
+  for (let page = 0; page < maxPages; page++) {
+    const query: string = after
+      ? `limit=100&with_member=true&after=${encodeURIComponent(after)}`
+      : 'limit=100&with_member=true';
+    const raw: RawScheduledEventUserEntry[] = await discordBotRequest<RawScheduledEventUserEntry[]>(
+      `/guilds/${encodeURIComponent(guildId)}/scheduled-events/${encodeURIComponent(
+        scheduledEventId
+      )}/users?${query}`
+    );
+
+    if (!Array.isArray(raw) || raw.length === 0) break;
+
+    let lastId: string | null = null;
+    for (const item of raw) {
+      const u = item?.user;
+      if (!u || typeof u.id !== 'string' || u.id.length === 0) continue;
+      lastId = u.id;
+      if (u.bot) continue;
+      if (seen.has(u.id)) continue;
+      seen.add(u.id);
+      users.push({
+        id: u.id,
+        username: typeof u.username === 'string' && u.username ? u.username : `discord_${u.id}`,
+        globalName: typeof u.global_name === 'string' ? u.global_name : null,
+        nick: typeof item?.member?.nick === 'string' ? item.member.nick : null,
+        avatarUrl: buildDiscordAvatarUrl({
+          id: u.id,
+          avatar: u.avatar,
+          discriminator: u.discriminator,
+        }),
+      });
+    }
+
+    if (raw.length < 100 || !lastId) break;
+    after = lastId;
+  }
+
+  return users;
 }

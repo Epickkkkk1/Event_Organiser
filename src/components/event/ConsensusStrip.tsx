@@ -1,6 +1,6 @@
 'use client';
 
-import { Check, Copy, RefreshCw } from 'lucide-react';
+import { CalendarPlus, Check, Copy, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { Alert, Badge, Button, Card, cx } from '@/components/ui';
@@ -13,11 +13,14 @@ interface ConsensusStripProps {
   consensus: ConsensusResult;
   isHost: boolean;
   previewMatchId: string | null;
+  syncingDiscord?: boolean;
   onTogglePreview: (matchId: string) => void;
   onClearPreview: () => void;
   onConfirmMatch: (match: ConsensusMatch) => void;
   onUnlockEvent: () => void;
   onToggleDurationMode: () => void;
+  onSyncDiscord?: () => void;
+  onOpenDiscordEventModal?: () => void;
 }
 
 export function ConsensusStrip({
@@ -25,11 +28,14 @@ export function ConsensusStrip({
   consensus,
   isHost,
   previewMatchId,
+  syncingDiscord = false,
   onTogglePreview,
   onClearPreview,
   onConfirmMatch,
   onUnlockEvent,
   onToggleDurationMode,
+  onSyncDiscord,
+  onOpenDiscordEventModal,
 }: ConsensusStripProps) {
   const { lang, t } = useAppPreferences();
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -72,6 +78,25 @@ export function ConsensusStrip({
         }
         action={
           <div className="flex flex-wrap items-center gap-2">
+            {event.discordScheduledEventId && onSyncDiscord ? (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={syncingDiscord}
+                onClick={onSyncDiscord}
+              >
+                <RefreshCw
+                  className={cx('w-3.5 h-3.5 shrink-0', syncingDiscord && 'animate-spin')}
+                  aria-hidden="true"
+                />
+                <span>{syncingDiscord ? t('syncingDiscordBtn') : t('syncDiscordBtn')}</span>
+              </Button>
+            ) : isHost && !event.discordScheduledEventId && onOpenDiscordEventModal ? (
+              <Button variant="primary" size="sm" onClick={onOpenDiscordEventModal}>
+                <CalendarPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{t('publishOrLinkDiscordBtn')}</span>
+              </Button>
+            ) : null}
             <Button
               variant="secondary"
               size="sm"
