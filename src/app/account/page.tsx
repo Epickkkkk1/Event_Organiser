@@ -1,9 +1,21 @@
 'use client';
 
-import { Check, Globe, Moon, Sun, User } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import {
+  Check,
+  Globe,
+  LogOut,
+  Moon,
+  Server,
+  Sun,
+  Wrench,
+} from 'lucide-react';
+import { useSearchParams } from 'next/navigation';
+import { Suspense, useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { useAuth, type DevPersona } from '@/components/AuthProvider';
 import { ColorPicker } from '@/components/ColorPicker';
+import { SignInGate } from '@/components/SignInGate';
+import { UserAvatar } from '@/components/UserAvatar';
 import {
   Alert,
   Badge,
@@ -11,42 +23,93 @@ import {
   Card,
   PageHeader,
   Panel,
+  Skeleton,
   cx,
 } from '@/components/ui';
 import { PRESET_COLORS } from '@/lib/colors';
-import { loadStoredProfile, saveStoredProfile } from '@/lib/localProfile';
 
-export default function AccountPage() {
+function AccountContent() {
+  const searchParams = useSearchParams();
   const { lang, theme, setLang, setTheme, t } = useAppPreferences();
-  const [displayName, setDisplayName] = useState('');
+  const {
+    user,
+    guilds,
+    loading: authLoading,
+    devAuthEnabled,
+    logout,
+    devLogin,
+    updateDefaultColor,
+  } = useAuth();
+
   const [color, setColor] = useState<string>(PRESET_COLORS[0]);
+  const [savingColor, setSavingColor] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
+  const [colorError, setColorError] = useState(false);
+  const [switchingPersona, setSwitchingPersona] = useState<DevPersona | null>(
+    null
+  );
+
+  const oauthError = searchParams?.get('error');
 
   useEffect(() => {
-    const profile = loadStoredProfile();
-    if (profile.name) setDisplayName(profile.name);
-    if (profile.color) setColor(profile.color);
-  }, []);
+    if (user?.defaultColor) {
+      setColor(user.defaultColor);
+    } else {
+      setColor(PRESET_COLORS[0]);
+    }
+  }, [user?.id, user?.defaultColor]);
 
-  const handleSaveProfile = (e: React.FormEvent) => {
+  const handleSaveColor = async (e: React.FormEvent) => {
     e.preventDefault();
-    saveStoredProfile({
-      name: displayName.trim(),
-      color,
-      lang,
-      theme,
-    });
+    if (!user) return;
+    setSavingColor(true);
+    setColorError(false);
+    setSavedBanner(false);
+    const ok = await updateDefaultColor(color);
+    setSavingColor(false);
+    if (!ok) {
+      setColorError(true);
+      return;
+    }
     setSavedBanner(true);
     window.setTimeout(() => setSavedBanner(false), 2600);
   };
+
+  const handleSwitchPersona = async (persona: DevPersona) => {
+    setSwitchingPersona(persona);
+    await devLogin(persona);
+    setSwitchingPersona(null);
+  };
+
+  const displayName = user?.globalName || user?.username || '';
 
   return (
     <div className="space-y-5">
       <PageHeader
         back={{ href: '/', label: t('backToEvents') }}
         title={t('accountPageTitle')}
-        subtitle={t('accountPageDesc')}
+        subtitle={
+          user
+            ? t('signedInAs', { name: displayName })
+            : t('accountPageDesc')
+        }
+        action={
+          user ? (
+            <Button variant="secondary" size="sm" onClick={() => logout()}>
+              <LogOut className="h-4 w-4" aria-hidden="true" />
+              <span>{t('signOutBtn')}</span>
+            </Button>
+          ) : undefined
+        }
       />
+
+      {oauthError === 'discord_not_configured' ? (
+        <Alert kind="error">{t('oauthErrorNotConfigured')}</Alert>
+      ) : oauthError === 'guild_not_allowed' ? (
+        <Alert kind="error">{t('oauthErrorGuildNotAllowed')}</Alert>
+      ) : null}
+
+      {!authLoading && !user ? <SignInGate nextPath="/account" /> : null}
 
       <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
         <Panel
@@ -85,7 +148,10 @@ export default function AccountPage() {
                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-[#242e3d] dark:bg-[#131922] dark:text-slate-300 dark:hover:bg-[#1d2634]'
                 )}
               >
-                <Moon className="h-4 w-4 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                <Moon
+                  className="h-4 w-4 text-brand-700 dark:text-teal-400"
+                  aria-hidden="true"
+                />
                 <span>{t('themeDark')}</span>
               </button>
             </div>
@@ -107,7 +173,10 @@ export default function AccountPage() {
                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-[#242e3d] dark:bg-[#131922] dark:text-slate-300 dark:hover:bg-[#1d2634]'
                 )}
               >
-                <Globe className="h-4 w-4 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                <Globe
+                  className="h-4 w-4 text-brand-700 dark:text-teal-400"
+                  aria-hidden="true"
+                />
                 <span>English</span>
               </button>
 
@@ -122,90 +191,179 @@ export default function AccountPage() {
                     : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 dark:border-[#242e3d] dark:bg-[#131922] dark:text-slate-300 dark:hover:bg-[#1d2634]'
                 )}
               >
-                <Globe className="h-4 w-4 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                <Globe
+                  className="h-4 w-4 text-brand-700 dark:text-teal-400"
+                  aria-hidden="true"
+                />
                 <span>繁體中文</span>
               </button>
             </div>
           </div>
         </Panel>
 
-        <Panel
-          className="lg:col-span-6"
-          title={t('profileSectionTitle')}
-          bodyClassName="space-y-4"
-        >
-          <form onSubmit={handleSaveProfile} className="space-y-4">
+        {authLoading ? (
+          <Panel className="lg:col-span-6" bodyClassName="space-y-4">
+            <Skeleton className="h-14 w-full" />
+            <Skeleton className="h-10 w-full" />
+          </Panel>
+        ) : user ? (
+          <Panel
+            className="lg:col-span-6"
+            title={t('discordProfileTitle')}
+            bodyClassName="space-y-4"
+          >
             <Card
               padding="sm"
-              className="flex items-center gap-3 bg-slate-50/70 dark:bg-[#131922]"
+              className="flex items-center justify-between gap-3 bg-slate-50/70 dark:bg-[#131922]"
             >
-              <span
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full text-white font-semibold text-sm shadow-xs"
-                style={{ backgroundColor: color }}
-              >
-                {displayName.trim() ? (
-                  displayName.trim().slice(0, 1).toUpperCase()
-                ) : (
-                  <User className="h-5 w-5" aria-hidden="true" />
-                )}
-              </span>
-              <div className="min-w-0">
-                <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                  {displayName.trim() || t('displayNamePlaceholder')}
-                </div>
-                <div className="text-xs text-slate-500 dark:text-slate-400">
-                  {t('defaultColorLabel')}: {color}
+              <div className="flex min-w-0 items-center gap-3">
+                <UserAvatar
+                  avatarUrl={user.avatarUrl}
+                  name={displayName}
+                  color={color}
+                  size="lg"
+                />
+                <div className="min-w-0">
+                  <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {displayName}
+                  </div>
+                  <div className="truncate text-xs text-slate-500 dark:text-slate-400">
+                    @{user.username}
+                  </div>
                 </div>
               </div>
+              <Badge tone="brand">Discord</Badge>
             </Card>
 
-            <label className="block space-y-1.5">
-              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                {t('defaultNameLabel')}
-              </span>
-              <input
-                type="text"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-                placeholder={t('displayNamePlaceholder')}
-                className="min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-700 focus:outline-none dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500"
-              />
-            </label>
+            <form onSubmit={handleSaveColor} className="space-y-4">
+              <div className="space-y-2">
+                <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                  {t('defaultColorLabel')}
+                </span>
+                <ColorPicker value={color} onChange={setColor} />
+              </div>
 
-            <div className="space-y-2">
-              <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                {t('defaultColorLabel')}
-              </span>
-              <ColorPicker value={color} onChange={setColor} />
-            </div>
+              {savedBanner ? (
+                <Alert kind="success" title={t('savedToast')} />
+              ) : null}
+              {colorError ? (
+                <Alert kind="error">{t('toastActionFailed')}</Alert>
+              ) : null}
 
-            {savedBanner ? (
-              <Alert kind="success" title={t('savedToast')} />
-            ) : null}
-
-            <Button type="submit" variant="primary" block>
-              <Check className="h-4 w-4" aria-hidden="true" />
-              <span>{t('saveBtn')}</span>
-            </Button>
-          </form>
-        </Panel>
+              <Button
+                type="submit"
+                variant="primary"
+                block
+                busy={savingColor}
+              >
+                <Check className="h-4 w-4" aria-hidden="true" />
+                <span>{t('saveBtn')}</span>
+              </Button>
+            </form>
+          </Panel>
+        ) : null}
       </div>
 
-      <Panel
-        title={t('discordComingSoon')}
-        action={<Badge tone="brand">{t('comingSoonBadge')}</Badge>}
-      >
-        <Alert
-          kind="info"
-          title={
-            lang === 'zh'
-              ? 'Discord 登入功能將於 Milestone 2 推出'
-              : 'Discord Sign-In coming in Milestone 2'
+      {user ? (
+        <Panel
+          title={t('connectedServersTitle')}
+          action={<Badge tone="neutral">{guilds.length}</Badge>}
+        >
+          {guilds.length === 0 ? (
+            <p className="text-sm text-slate-600 dark:text-slate-400">
+              {t('noConnectedServers')}
+            </p>
+          ) : (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+              {guilds.map((guild) => {
+                const iconUrl = guild.icon
+                  ? `https://cdn.discordapp.com/icons/${guild.id}/${guild.icon}.png`
+                  : null;
+                return (
+                  <Card
+                    key={guild.id}
+                    padding="sm"
+                    className="flex items-center gap-3 bg-slate-50/70 dark:bg-[#131922]"
+                  >
+                    <UserAvatar
+                      avatarUrl={iconUrl}
+                      name={guild.name}
+                      size="sm"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {guild.name}
+                      </div>
+                      <div className="flex items-center gap-1 text-[11px] text-slate-500 dark:text-slate-400">
+                        <Server className="h-3 w-3 shrink-0" aria-hidden="true" />
+                        <span className="truncate">{guild.id}</span>
+                      </div>
+                    </div>
+                  </Card>
+                );
+              })}
+            </div>
+          )}
+        </Panel>
+      ) : null}
+
+      {user && devAuthEnabled ? (
+        <Panel
+          title={t('devPersonaSwitcherTitle')}
+          subtitle={t('devPersonaSwitcherDesc')}
+          action={
+            <Badge tone="warning">
+              <Wrench className="h-3 w-3" aria-hidden="true" />
+              <span>Dev</span>
+            </Badge>
           }
         >
-          {t('discordComingSoonDesc')}
-        </Alert>
-      </Panel>
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+            <Button
+              variant={user.id === 'dev-host-1' ? 'primary' : 'secondary'}
+              busy={switchingPersona === 'host'}
+              disabled={switchingPersona !== null}
+              onClick={() => handleSwitchPersona('host')}
+            >
+              {t('signInAsHost')}
+            </Button>
+            <Button
+              variant={user.id === 'dev-member-1' ? 'primary' : 'secondary'}
+              busy={switchingPersona === 'member1'}
+              disabled={switchingPersona !== null}
+              onClick={() => handleSwitchPersona('member1')}
+            >
+              {t('signInAsMember1')}
+            </Button>
+            <Button
+              variant={user.id === 'dev-member-2' ? 'primary' : 'secondary'}
+              busy={switchingPersona === 'member2'}
+              disabled={switchingPersona !== null}
+              onClick={() => handleSwitchPersona('member2')}
+            >
+              {t('signInAsMember2')}
+            </Button>
+          </div>
+        </Panel>
+      ) : null}
     </div>
+  );
+}
+
+export default function AccountPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="space-y-5">
+          <Skeleton className="h-12 w-48" />
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <Skeleton className="h-48 lg:col-span-6" />
+            <Skeleton className="h-48 lg:col-span-6" />
+          </div>
+        </div>
+      }
+    >
+      <AccountContent />
+    </Suspense>
   );
 }

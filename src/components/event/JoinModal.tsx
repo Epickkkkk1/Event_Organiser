@@ -3,41 +3,47 @@
 import { X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { useAuth } from '@/components/AuthProvider';
 import { ColorPicker } from '@/components/ColorPicker';
-import { Button, Card } from '@/components/ui';
+import { SignInGate } from '@/components/SignInGate';
+import { UserAvatar } from '@/components/UserAvatar';
+import { Badge, Button, Card } from '@/components/ui';
 import { pickNextUnusedColor } from '@/lib/colors';
-import { loadStoredProfile } from '@/lib/localProfile';
 import type { ParticipantDTO } from '@/lib/types';
 
 interface JoinModalProps {
+  eventId: string;
   participants: ParticipantDTO[];
   onClose: () => void;
-  onJoin: (name: string, color: string, pin: string | null) => Promise<void>;
-  onRejoin: (participantId: string, pin: string | null) => Promise<boolean>;
+  onJoin: (color: string, applySavedRoutines: boolean) => Promise<void>;
 }
 
-export function JoinModal({ participants, onClose, onJoin, onRejoin }: JoinModalProps) {
+export function JoinModal({
+  eventId,
+  participants,
+  onClose,
+  onJoin,
+}: JoinModalProps) {
   const { t } = useAppPreferences();
+  const { user, loading: authLoading } = useAuth();
   const usedColors = participants.map((p) => p.color);
-  const [name, setName] = useState('');
   const [color, setColor] = useState(() => pickNextUnusedColor(usedColors));
-  const [pin, setPin] = useState('');
+  const [applySavedRoutines, setApplySavedRoutines] = useState(true);
   const [submitting, setSubmitting] = useState(false);
 
-  const [pinTarget, setPinTarget] = useState<ParticipantDTO | null>(null);
-  const [rejoinPin, setRejoinPin] = useState('');
-
   useEffect(() => {
-    const profile = loadStoredProfile();
-    if (profile.name && !participants.some((p) => p.name.toLowerCase() === profile.name!.toLowerCase())) {
-      setName(profile.name);
-    }
-    if (profile.color && !usedColors.some((c) => c.toLowerCase() === profile.color!.toLowerCase())) {
-      setColor(profile.color);
+    if (
+      user?.defaultColor &&
+      !usedColors.some((c) => c.toLowerCase() === user.defaultColor!.toLowerCase())
+    ) {
+      setColor(user.defaultColor);
+    } else if (user?.defaultColor && usedColors.length === 0) {
+      setColor(user.defaultColor);
     } else {
       setColor(pickNextUnusedColor(usedColors));
     }
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [user?.id, user?.defaultColor]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -49,35 +55,13 @@ export function JoinModal({ participants, onClose, onJoin, onRejoin }: JoinModal
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    const trimmed = name.trim();
-    if (!trimmed) return;
+    if (!user) return;
     setSubmitting(true);
-    await onJoin(trimmed, color, pin.trim() || null);
+    await onJoin(color, applySavedRoutines);
     setSubmitting(false);
   };
 
-  const handleRejoinClick = async (p: ParticipantDTO) => {
-    if (p.hasPin) {
-      setPinTarget(p);
-      setRejoinPin('');
-      return;
-    }
-    setSubmitting(true);
-    await onRejoin(p.id, null);
-    setSubmitting(false);
-  };
-
-  const handlePinRejoinSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!pinTarget) return;
-    setSubmitting(true);
-    const ok = await onRejoin(pinTarget.id, rejoinPin.trim());
-    setSubmitting(false);
-    if (ok) {
-      setPinTarget(null);
-      setRejoinPin('');
-    }
-  };
+  const displayName = user?.globalName || user?.username || '';
 
   return (
     <div
@@ -93,7 +77,10 @@ export function JoinModal({ participants, onClose, onJoin, onRejoin }: JoinModal
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between gap-2">
-          <h3 id="join-modal-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
+          <h3
+            id="join-modal-title"
+            className="text-base font-semibold text-slate-900 dark:text-slate-100"
+          >
             {t('joinModalTitle')}
           </h3>
           <button
@@ -106,88 +93,76 @@ export function JoinModal({ participants, onClose, onJoin, onRejoin }: JoinModal
           </button>
         </div>
 
-        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">{t('joinModalDesc')}</p>
+        {!authLoading && !user ? (
+          <SignInGate compact nextPath={`/e/${eventId}`} />
+        ) : (
+          <>
+            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+              {t('joinAsDiscordDesc')}
+            </p>
 
-        <form onSubmit={handleSubmit} className="space-y-3 text-xs">
-          <label className="block space-y-1.5">
-            <span className="font-medium text-slate-800 dark:text-slate-200">{t('displayNameLabel')}</span>
-            <input
-              type="text"
-              required
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder={t('displayNamePlaceholder')}
-              className="w-full min-h-[44px] sm:min-h-[38px] rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 px-3 py-2 text-sm sm:text-xs dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:placeholder:text-slate-500"
-            />
-          </label>
+            {user ? (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-[#242e3d] dark:bg-[#131922]">
+                <div className="flex min-w-0 items-center gap-2.5">
+                  <UserAvatar
+                    avatarUrl={user.avatarUrl}
+                    name={displayName}
+                    color={color}
+                    size="md"
+                  />
+                  <div className="min-w-0">
+                    <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                      {displayName}
+                    </div>
+                    <div className="truncate text-xs text-slate-500 dark:text-slate-400">
+                      @{user.username}
+                    </div>
+                  </div>
+                </div>
+                <Badge tone="brand">Discord</Badge>
+              </div>
+            ) : null}
 
-          <div className="space-y-1.5">
-            <span className="block font-medium text-slate-800 dark:text-slate-200">{t('chooseColorLabel')}</span>
-            <ColorPicker value={color} onChange={setColor} />
-          </div>
+            <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
+              <div className="space-y-1.5">
+                <span className="block font-medium text-slate-800 dark:text-slate-200">
+                  {t('chooseColorLabel')}
+                </span>
+                <ColorPicker value={color} onChange={setColor} />
+              </div>
 
-          <label className="block space-y-1.5">
-            <span className="font-medium text-slate-800 dark:text-slate-200">{t('pinLabel')}</span>
-            <input
-              type="text"
-              inputMode="numeric"
-              maxLength={4}
-              pattern="[0-9]{4}"
-              value={pin}
-              onChange={(e) => setPin(e.target.value)}
-              placeholder={t('pinPlaceholder')}
-              className="w-full min-h-[44px] sm:min-h-[38px] rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 px-3 py-2 text-sm sm:text-xs dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:placeholder:text-slate-500"
-            />
-          </label>
-
-          <div className="flex justify-between items-center gap-2 pt-1">
-            <Button variant="secondary" onClick={onClose}>
-              {t('justViewingBtn')}
-            </Button>
-            <Button type="submit" variant="primary" busy={submitting}>
-              {t('joinEventBtn')}
-            </Button>
-          </div>
-        </form>
-
-        {participants.length > 0 && (
-          <div className="pt-3 border-t border-slate-200 dark:border-[#242e3d] space-y-2 text-xs">
-            <div className="font-medium text-slate-600 dark:text-slate-400">{t('alreadyOnListTitle')}</div>
-            <div className="flex flex-wrap gap-1.5">
-              {participants.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  disabled={submitting}
-                  onClick={() => handleRejoinClick(p)}
-                  className="tap sm:min-h-[34px] sm:min-w-0 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full border border-slate-200 bg-slate-50 hover:border-brand-600 hover:bg-brand-50/50 text-xs font-medium text-slate-800 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-200 dark:hover:border-teal-500 dark:hover:bg-teal-950/30 transition-colors cursor-pointer disabled:opacity-50"
-                >
-                  <span className="w-2.5 h-2.5 rounded-full shrink-0" style={{ backgroundColor: p.color }} />
-                  <span>{p.name}</span>
-                  {p.hasPin && <span className="text-slate-500 dark:text-slate-400">({t('pinProtectedTag')})</span>}
-                </button>
-              ))}
-            </div>
-
-            {pinTarget && (
-              <form onSubmit={handlePinRejoinSubmit} className="pt-2 flex items-center gap-2">
+              <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-xs text-slate-700 dark:border-[#242e3d] dark:bg-[#131922] dark:text-slate-300 cursor-pointer select-none">
                 <input
-                  type="text"
-                  inputMode="numeric"
-                  maxLength={4}
-                  pattern="[0-9]{4}"
-                  required
-                  value={rejoinPin}
-                  onChange={(e) => setRejoinPin(e.target.value)}
-                  placeholder={t('pinRequiredPrompt', { name: pinTarget.name })}
-                  className="flex-1 min-h-[44px] sm:min-h-[38px] rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 px-3 py-2 text-sm sm:text-xs dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:placeholder:text-slate-500"
+                  type="checkbox"
+                  checked={applySavedRoutines}
+                  onChange={(e) => setApplySavedRoutines(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 rounded accent-brand-700 dark:accent-teal-500 cursor-pointer"
                 />
-                <Button type="submit" variant="primary" busy={submitting}>
-                  {t('rejoinBtn')}
+                <div className="space-y-0.5">
+                  <span className="block font-semibold text-slate-900 dark:text-slate-100">
+                    {t('applySavedRoutinesJoin')}
+                  </span>
+                  <span className="block text-slate-500 dark:text-slate-400">
+                    {t('applySavedRoutinesHint')}
+                  </span>
+                </div>
+              </label>
+
+              <div className="flex justify-between items-center gap-2 pt-1">
+                <Button variant="secondary" onClick={onClose}>
+                  {t('justViewingBtn')}
                 </Button>
-              </form>
-            )}
-          </div>
+                <Button
+                  type="submit"
+                  variant="primary"
+                  busy={submitting}
+                  disabled={!user}
+                >
+                  {t('joinEventBtn')}
+                </Button>
+              </div>
+            </form>
+          </>
         )}
       </Card>
     </div>

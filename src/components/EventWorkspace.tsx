@@ -1,8 +1,12 @@
 'use client';
 
+import { ArrowLeft } from 'lucide-react';
+import Link from 'next/link';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
-import { Alert, Button, Card, cx } from '@/components/ui';
+import { useAuth } from '@/components/AuthProvider';
+import { SignInGate } from '@/components/SignInGate';
+import { Alert, Button, Card, Skeleton, cx } from '@/components/ui';
 import { CalendarPanel } from './event/CalendarPanel';
 import { ConfirmSliceModal } from './event/ConfirmSliceModal';
 import { ConsensusStrip } from './event/ConsensusStrip';
@@ -13,14 +17,6 @@ import { ParticipantsTab } from './event/ParticipantsTab';
 import { TopBar } from './event/TopBar';
 import { computeConsensus, ruleCoversCell } from '@/lib/consensus';
 import { getDateRangeArray, parseCellKey } from '@/lib/dates';
-import {
-  loadEventCreds,
-  loadSavedRoutines,
-  recordRecentEvent,
-  saveEventCreds,
-  saveRoutines,
-  saveStoredProfile,
-} from '@/lib/localProfile';
 import { getBrowserSupabaseClient } from '@/lib/supabaseClient';
 import type {
   ConsensusMatch,
@@ -28,13 +24,20 @@ import type {
   EventResponseDTO,
   ParticipantDTO,
   RecurringRule,
-  SavedRoutine,
+  UserRoutineDTO,
   ViewMode,
 } from '@/lib/types';
 
+export type WorkspaceErrorCode =
+  | 'UNAUTHENTICATED'
+  | 'GUILD_RESTRICTED'
+  | 'NOT_FOUND'
+  | null;
+
 interface EventWorkspaceProps {
   eventId: string;
-  initialData: EventResponseDTO;
+  initialData: EventResponseDTO | null;
+  initialErrorCode?: WorkspaceErrorCode;
 }
 
 interface ToastItem {
@@ -43,31 +46,41 @@ interface ToastItem {
   tone: 'info' | 'success' | 'warning';
 }
 
-export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
+export function EventWorkspace({
+  eventId,
+  initialData,
+  initialErrorCode = null,
+}: EventWorkspaceProps) {
   const { lang, t } = useAppPreferences();
-  const [data, setData] = useState<EventResponseDTO>(initialData);
+  const { user, loading: authLoading } = useAuth();
+
+  const [data, setData] = useState<EventResponseDTO | null>(initialData);
+  const dataRef = useRef<EventResponseDTO | null>(initialData);
+  dataRef.current = data;
+  const [errorCode, setErrorCode] = useState<WorkspaceErrorCode>(initialErrorCode);
+  const [fetchingEvent, setFetchingEvent] = useState(false);
+
   const [rightTab, setRightTab] = useState<'participants' | 'mySchedule'>('participants');
   const [mobileTab, setMobileTab] = useState<'calendar' | 'participants' | 'mySchedule'>('calendar');
 
   const [viewMode, setViewMode] = useState<ViewMode>(
-    initialData.event.viewModeOverride || (initialData.participants.length > 8 ? 'heatmap' : 'bars')
+    initialData?.event.viewModeOverride ||
+      (initialData && initialData.participants.length > 8 ? 'heatmap' : 'bars')
   );
-  const autoSwitchedRef = useRef(initialData.participants.length > 8);
+  const autoSwitchedRef = useRef((initialData?.participants.length ?? 0) > 8);
+  const initializedViewRef = useRef(Boolean(initialData));
+  const autoOpenedJoinRef = useRef(false);
+  const prevUserIdRef = useRef<string | null>(null);
 
   const [hoverSpotlightId, setHoverSpotlightId] = useState<string | null>(null);
   const [pinnedSpotlightId, setPinnedSpotlightId] = useState<string | null>(null);
   const [previewMatchId, setPreviewMatchId] = useState<string | null>(null);
   const [localRequiredOverrides, setLocalRequiredOverrides] = useState<Record<string, boolean>>({});
-  const [savedRoutines, setSavedRoutines] = useState<SavedRoutine[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
   const [confirmSliceCandidate, setConfirmSliceCandidate] = useState<ConsensusMatch | null>(null);
-
-  const [creds, setCreds] = useState<{ hostToken?: string; participantToken?: string; participantId?: string }>({});
-  const credsRef = useRef(creds);
-  credsRef.current = creds;
 
   const [isDragging, setIsDragging] = useState(false);
   const dragRef = useRef<{
@@ -94,85 +107,90 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     }, 2800);
   }, []);
 
-  const fetchEvent = useCallback(
-    async (overrideCreds?: { hostToken?: string; participantToken?: string }) => {
-      if (dragRef.current.active) return;
-      const activeCreds = overrideCreds || credsRef.current;
-      const headers: Record<string, string> = {};
-      if (activeCreds.hostToken) headers['x-host-token'] = activeCreds.hostToken;
-      if (activeCreds.participantToken) headers['x-participant-token'] = activeCreds.participantToken;
-
-      try {
-        const res = await fetch(`/api/events/${eventId}`, { headers, cache: 'no-store' });
-        if (!res.ok) return;
-        const fresh = (await res.json()) as EventResponseDTO;
-        setData(fresh);
-
-        if (fresh.participants.length > 8 && !autoSwitchedRef.current) {
-          autoSwitchedRef.current = true;
-          setViewMode('heatmap');
-          showToast(t('toastAutoHeatmap'), 'warning');
-        } else if (fresh.participants.length <= 8 && autoSwitchedRef.current) {
-          autoSwitchedRef.current = false;
-        }
-      } catch {
-        // Ignore transient network errors during background poll
+  const fetchEvent = useCallback(async () => {
+    if (dragRef.current.active) return;
+    if (dataRef.current === null) {
+      setFetchingEvent(true);
+    }
+    try {
+      const res = await fetch(`/api/events/${eventId}`, {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (res.status === 401) {
+        setErrorCode('UNAUTHENTICATED');
+        setData(null);
+        return;
       }
-    },
-    [eventId, showToast, t]
-  );
+      if (res.status === 403) {
+        setErrorCode('GUILD_RESTRICTED');
+        setData(null);
+        return;
+      }
+      if (res.status === 404) {
+        setErrorCode('NOT_FOUND');
+        setData(null);
+        return;
+      }
+      if (!res.ok) return;
 
-  // Initialize credentials, ?host= token capture, saved routines, and initial personalized fetch
+      const fresh = (await res.json()) as EventResponseDTO;
+      setData(fresh);
+      setErrorCode(null);
+
+      if (!initializedViewRef.current) {
+        initializedViewRef.current = true;
+        const shouldHeatmap = fresh.participants.length > 8;
+        autoSwitchedRef.current = shouldHeatmap;
+        setViewMode(fresh.event.viewModeOverride || (shouldHeatmap ? 'heatmap' : 'bars'));
+      } else if (fresh.participants.length > 8 && !autoSwitchedRef.current) {
+        autoSwitchedRef.current = true;
+        setViewMode('heatmap');
+        showToast(t('toastAutoHeatmap'), 'warning');
+      } else if (fresh.participants.length <= 8 && autoSwitchedRef.current) {
+        autoSwitchedRef.current = false;
+      }
+    } catch {
+      // Ignore transient network errors during background poll
+    } finally {
+      setFetchingEvent(false);
+    }
+  }, [eventId, showToast, t]);
+
+  // Refetch event whenever auth resolves or user changes (including auto-refetch after SignInGate)
   useEffect(() => {
-    setSavedRoutines(loadSavedRoutines());
+    if (authLoading) return;
+    const currentUserId = user?.id ?? null;
 
-    let loadedCreds = loadEventCreds(eventId);
-    const params = new URLSearchParams(window.location.search);
-    const urlHostToken = params.get('host');
-    if (urlHostToken) {
-      loadedCreds = saveEventCreds(eventId, { hostToken: urlHostToken });
-      params.delete('host');
-      const cleanQuery = params.toString();
-      const nextUrl = cleanQuery ? `${window.location.pathname}?${cleanQuery}` : window.location.pathname;
-      window.history.replaceState({}, '', nextUrl);
+    if (!currentUserId) {
+      prevUserIdRef.current = null;
+      if (initialErrorCode === 'UNAUTHENTICATED') {
+        setErrorCode('UNAUTHENTICATED');
+        setData(null);
+      }
+      return;
     }
 
-    setCreds(loadedCreds);
-    credsRef.current = loadedCreds;
+    const userChanged = prevUserIdRef.current !== currentUserId;
+    prevUserIdRef.current = currentUserId;
 
-    recordRecentEvent({
-      id: eventId,
-      title: initialData.event.title,
-      mode: initialData.event.mode,
-      searchStart: initialData.event.searchStart,
-      searchEnd: initialData.event.searchEnd,
-      status: initialData.event.status,
-      visitedAt: Date.now(),
-    });
+    if (userChanged || !data || errorCode === 'UNAUTHENTICATED') {
+      fetchEvent();
+    }
+  }, [authLoading, user?.id, data, errorCode, initialErrorCode, fetchEvent]);
 
-    if (loadedCreds.hostToken || loadedCreds.participantToken) {
-      fetchEvent(loadedCreds);
-    } else {
-      // First-time visitor with no credentials on this browser -> show lightweight Join modal
+  // Prompt authenticated first-time visitors who haven't joined this event yet
+  useEffect(() => {
+    if (!authLoading && user && data && !data.viewer.participantId && !autoOpenedJoinRef.current) {
+      autoOpenedJoinRef.current = true;
       setShowJoinModal(true);
     }
-  }, [eventId]);
-
-  // Keep Recent Events synced when title/dates/status change
-  useEffect(() => {
-    recordRecentEvent({
-      id: data.event.id,
-      title: data.event.title,
-      mode: data.event.mode,
-      searchStart: data.event.searchStart,
-      searchEnd: data.event.searchEnd,
-      status: data.event.status,
-      visitedAt: Date.now(),
-    });
-  }, [data.event.id, data.event.title, data.event.mode, data.event.searchStart, data.event.searchEnd, data.event.status]);
+  }, [authLoading, user, data]);
 
   // Subscribe to live updates (Supabase Realtime when configured, else local SSE)
   useEffect(() => {
+    if (!data) return;
+
     const supabase = getBrowserSupabaseClient();
     if (supabase) {
       const channel = supabase
@@ -203,15 +221,16 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     return () => {
       es.close();
     };
-  }, [eventId, fetchEvent]);
+  }, [Boolean(data), eventId, fetchEvent]);
 
   const activeUser = useMemo(() => {
-    if (!data.viewer.participantId) return null;
+    if (!data || !data.viewer.participantId) return null;
     return data.participants.find((p) => p.id === data.viewer.participantId) || null;
-  }, [data.participants, data.viewer.participantId]);
+  }, [data]);
 
   const effectiveRequiredIds = useMemo(() => {
     const set = new Set<string>();
+    if (!data) return set;
     for (const p of data.participants) {
       if (p.status !== 'responded') continue;
       if (data.viewer.isHost) {
@@ -223,24 +242,19 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
       }
     }
     return set;
-  }, [data.participants, data.viewer.isHost, localRequiredOverrides]);
+  }, [data, localRequiredOverrides]);
 
-  const consensus = useMemo(
-    () => computeConsensus(data.event, data.participants, effectiveRequiredIds, lang, t),
-    [data.event, data.participants, effectiveRequiredIds, lang, t]
-  );
+  const consensus = useMemo(() => {
+    if (!data) {
+      return { matches: [], respondedCount: 0, pendingCount: 0, requiredCount: 0 };
+    }
+    return computeConsensus(data.event, data.participants, effectiveRequiredIds, lang, t);
+  }, [data, effectiveRequiredIds, lang, t]);
 
   const previewMatch = useMemo(() => {
-    if (data.event.status !== 'polling' || !previewMatchId) return null;
+    if (!data || data.event.status !== 'polling' || !previewMatchId) return null;
     return consensus.matches.find((m) => m.id === previewMatchId) || null;
-  }, [data.event.status, previewMatchId, consensus.matches]);
-
-  const authHeaders = useCallback((): Record<string, string> => {
-    const h: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (credsRef.current.hostToken) h['x-host-token'] = credsRef.current.hostToken;
-    if (credsRef.current.participantToken) h['x-participant-token'] = credsRef.current.participantToken;
-    return h;
-  }, []);
+  }, [data, previewMatchId, consensus.matches]);
 
   const persistParticipantUpdate = useCallback(
     async (
@@ -257,7 +271,8 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
       try {
         const res = await fetch(`/api/events/${eventId}/participants/${pid}`, {
           method: 'PATCH',
-          headers: authHeaders(),
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
           body: JSON.stringify(patch),
         });
         if (!res.ok) {
@@ -274,16 +289,19 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         return false;
       }
     },
-    [authHeaders, eventId, fetchEvent, showToast, t]
+    [eventId, fetchEvent, showToast, t]
   );
 
   // Drag Painting Helpers
   const computeDragSpanKeys = useCallback(
     (startKey: string, endKey: string): string[] => {
+      if (!data) return [];
       if (data.event.mode === 'dateOnly') {
         const a = startKey <= endKey ? startKey : endKey;
         const b = startKey <= endKey ? endKey : startKey;
-        return getDateRangeArray(a, b).filter((d) => d >= data.event.searchStart && d <= data.event.searchEnd);
+        return getDateRangeArray(a, b).filter(
+          (d) => d >= data.event.searchStart && d <= data.event.searchEnd
+        );
       }
       const s = parseCellKey('timeSlot', startKey);
       const e = parseCellKey('timeSlot', endKey);
@@ -302,13 +320,13 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
       }
       return keys;
     },
-    [data.event]
+    [data]
   );
 
   const applyDragOptimistically = useCallback(
     (endKey: string) => {
       const dr = dragRef.current;
-      if (!dr.active || !dr.startKey || !dr.action || !activeUser) return;
+      if (!dr.active || !dr.startKey || !dr.action || !activeUser || !data) return;
 
       const spanKeys = computeDragSpanKeys(dr.startKey, endKey);
       const nextManual = new Set(dr.snapshotManual);
@@ -338,19 +356,25 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
       }
 
       const nextManualArr = [...nextManual];
-      setData((prev) => ({
-        ...prev,
-        participants: prev.participants.map((p) =>
-          p.id === activeUser.id ? { ...p, manualBusy: nextManualArr, recurringRules: nextRules } : p
-        ),
-      }));
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              participants: prev.participants.map((p) =>
+                p.id === activeUser.id
+                  ? { ...p, manualBusy: nextManualArr, recurringRules: nextRules }
+                  : p
+              ),
+            }
+          : prev
+      );
     },
-    [activeUser, computeDragSpanKeys, data.event.mode]
+    [activeUser, computeDragSpanKeys, data]
   );
 
   const handleCellDragStart = useCallback(
     (key: string) => {
-      if (!activeUser) return;
+      if (!activeUser || !data) return;
       const { dateStr, minute } = parseCellKey(data.event.mode, key);
       const isManual = activeUser.manualBusy.includes(key);
       let hasActiveRule = false;
@@ -364,7 +388,8 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         }
       }
 
-      let action: 'paint-manual' | 'erase-manual' | 'add-exception' | 'remove-exception' = 'paint-manual';
+      let action: 'paint-manual' | 'erase-manual' | 'add-exception' | 'remove-exception' =
+        'paint-manual';
       if (hasActiveRule) action = 'add-exception';
       else if (hasExceptedRule && !isManual) action = 'remove-exception';
       else if (isManual) action = 'erase-manual';
@@ -375,12 +400,15 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         startKey: key,
         lastKey: key,
         snapshotManual: [...activeUser.manualBusy],
-        snapshotRules: activeUser.recurringRules.map((r) => ({ ...r, exceptions: [...r.exceptions] })),
+        snapshotRules: activeUser.recurringRules.map((r) => ({
+          ...r,
+          exceptions: [...r.exceptions],
+        })),
       };
       setIsDragging(true);
       applyDragOptimistically(key);
     },
-    [activeUser, applyDragOptimistically, data.event.mode]
+    [activeUser, applyDragOptimistically, data]
   );
 
   const handleCellDragMove = useCallback(
@@ -434,17 +462,6 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     showToast(t('toastCopiedLink'), 'success');
   };
 
-  const handleCopyHostLink = async () => {
-    if (!creds.hostToken) return;
-    const hostUrl = `${window.location.origin}/e/${eventId}?host=${encodeURIComponent(creds.hostToken)}`;
-    try {
-      await navigator.clipboard.writeText(hostUrl);
-    } catch {
-      // ignore
-    }
-    showToast(t('toastCopiedHostLink'), 'success');
-  };
-
   const handleSaveEventEdits = async (patch: {
     title: string;
     location: string;
@@ -460,7 +477,8 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     try {
       const res = await fetch(`/api/events/${eventId}`, {
         method: 'PATCH',
-        headers: authHeaders(),
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify(patch),
       });
       if (!res.ok) {
@@ -478,12 +496,13 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
   };
 
   const handleToggleDurationMode = async () => {
-    if (!data.viewer.isHost) return;
+    if (!data || !data.viewer.isHost) return;
     const nextMode: DurationMode = data.event.durationMode === 'fixed' ? 'flexible' : 'fixed';
     try {
       const res = await fetch(`/api/events/${eventId}`, {
         method: 'PATCH',
-        headers: authHeaders(),
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ durationMode: nextMode }),
       });
       if (res.ok) {
@@ -500,7 +519,8 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     try {
       const res = await fetch(`/api/events/${eventId}/confirm`, {
         method: 'POST',
-        headers: authHeaders(),
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ keys }),
       });
       if (!res.ok) {
@@ -518,7 +538,7 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
   };
 
   const handleConfirmMatch = (match: ConsensusMatch) => {
-    if (!data.viewer.isHost) return;
+    if (!data || !data.viewer.isHost) return;
     if (data.event.durationMode === 'fixed' && match.unitCount > data.event.durationValue) {
       setConfirmSliceCandidate(match);
       return;
@@ -527,11 +547,11 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
   };
 
   const handleUnlockEvent = async () => {
-    if (!data.viewer.isHost) return;
+    if (!data || !data.viewer.isHost) return;
     try {
       const res = await fetch(`/api/events/${eventId}/unlock`, {
         method: 'POST',
-        headers: authHeaders(),
+        credentials: 'include',
       });
       if (res.ok) {
         const updated = (await res.json()) as EventResponseDTO;
@@ -543,82 +563,64 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     }
   };
 
-  const handleJoinGuest = async (name: string, color: string, pin: string | null) => {
+  const handleJoin = async (color: string, applySavedRoutines: boolean) => {
     try {
       const res = await fetch(`/api/events/${eventId}/participants`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, color, pin }),
+        credentials: 'include',
+        body: JSON.stringify({ color, applySavedRoutines }),
       });
+      if (res.status === 401) {
+        setShowJoinModal(true);
+        return;
+      }
+      if (res.status === 403) {
+        setShowJoinModal(false);
+        setErrorCode('GUILD_RESTRICTED');
+        setData(null);
+        return;
+      }
+      if (res.status === 409) {
+        setShowJoinModal(false);
+        await fetchEvent();
+        return;
+      }
       if (!res.ok) {
         showToast(t('toastActionFailed'), 'warning');
         return;
       }
-      const result = await res.json();
-      const nextCreds = saveEventCreds(eventId, {
-        participantId: result.participantId,
-        participantToken: result.participantToken,
-      });
-      setCreds(nextCreds);
-      credsRef.current = nextCreds;
-      saveStoredProfile({ name, color });
       setShowJoinModal(false);
       setRightTab('mySchedule');
       setMobileTab('mySchedule');
-      await fetchEvent(nextCreds);
-      showToast(t('toastJoinedGuest', { name }), 'success');
+      await fetchEvent();
+      const displayName = user?.globalName || user?.username || '';
+      showToast(t('toastJoinedGuest', { name: displayName }), 'success');
     } catch {
       showToast(t('toastActionFailed'), 'warning');
-    }
-  };
-
-  const handleRejoin = async (participantId: string, pin: string | null): Promise<boolean> => {
-    try {
-      const res = await fetch(`/api/events/${eventId}/rejoin`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ participantId, pin }),
-      });
-      if (res.status === 401) {
-        showToast(t('toastWrongPin'), 'warning');
-        return false;
-      }
-      if (!res.ok) {
-        showToast(t('toastActionFailed'), 'warning');
-        return false;
-      }
-      const result = await res.json();
-      const nextCreds = saveEventCreds(eventId, {
-        participantId: result.participantId,
-        participantToken: result.participantToken,
-      });
-      setCreds(nextCreds);
-      credsRef.current = nextCreds;
-      const rejoinedUser = result.state?.participants?.find((p: ParticipantDTO) => p.id === result.participantId);
-      if (rejoinedUser) {
-        saveStoredProfile({ name: rejoinedUser.name, color: rejoinedUser.color });
-      }
-      setShowJoinModal(false);
-      await fetchEvent(nextCreds);
-      showToast(t('toastRejoined', { name: rejoinedUser?.name || '' }), 'success');
-      return true;
-    } catch {
-      showToast(t('toastActionFailed'), 'warning');
-      return false;
     }
   };
 
   const handleToggleRequired = (p: ParticipantDTO) => {
+    if (!data) return;
     if (data.viewer.isHost) {
       const nextReq = !p.requiredByHost;
-      setData((prev) => ({
-        ...prev,
-        participants: prev.participants.map((x) => (x.id === p.id ? { ...x, requiredByHost: nextReq } : x)),
-      }));
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              participants: prev.participants.map((x) =>
+                x.id === p.id ? { ...x, requiredByHost: nextReq } : x
+              ),
+            }
+          : prev
+      );
       persistParticipantUpdate(p.id, { requiredByHost: nextReq });
     } else {
       setLocalRequiredOverrides((prev) => {
-        const cur = Object.prototype.hasOwnProperty.call(prev, p.id) ? prev[p.id] : p.requiredByHost;
+        const cur = Object.prototype.hasOwnProperty.call(prev, p.id)
+          ? prev[p.id]
+          : p.requiredByHost;
         return { ...prev, [p.id]: !cur };
       });
     }
@@ -626,11 +628,11 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
   };
 
   const handleRemoveParticipant = async (pid: string) => {
-    if (!data.viewer.isHost) return;
+    if (!data || !data.viewer.isHost) return;
     try {
       const res = await fetch(`/api/events/${eventId}/participants/${pid}`, {
         method: 'DELETE',
-        headers: authHeaders(),
+        credentials: 'include',
       });
       if (res.ok) {
         const updated = (await res.json()) as EventResponseDTO;
@@ -642,53 +644,228 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     }
   };
 
-  const handleSaveBrowserRoutine = (rules: RecurringRule[]) => {
+  const handleImportSavedRoutines = async () => {
+    if (!activeUser || !data) return;
+    try {
+      const res = await fetch('/api/me/routines', {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        showToast(t('toastActionFailed'), 'warning');
+        return;
+      }
+      const json = (await res.json()) as { routines?: UserRoutineDTO[] };
+      const enabledRoutines = (json.routines || []).filter((r) => r.enabled !== false);
+      if (enabledRoutines.length === 0) {
+        showToast(t('toastNoSavedRoutinesToImport'), 'warning');
+        return;
+      }
+
+      const existingKeys = new Set(
+        activeUser.recurringRules.map(
+          (r) => `${r.label}|${[...r.days].sort().join(',')}|${r.startMin}|${r.endMin}`
+        )
+      );
+
+      const added: RecurringRule[] = [];
+      for (const sr of enabledRoutines) {
+        const clampedStart = Math.max(
+          data.event.dayStartMin,
+          Math.min(data.event.dayEndMin - 30, sr.startMin ?? data.event.dayStartMin)
+        );
+        const clampedEnd = Math.max(
+          clampedStart + 30,
+          Math.min(data.event.dayEndMin, sr.endMin ?? data.event.dayEndMin)
+        );
+        const startMin = data.event.mode === 'dateOnly' ? data.event.dayStartMin : clampedStart;
+        const endMin = data.event.mode === 'dateOnly' ? data.event.dayEndMin : clampedEnd;
+        const label = sr.label || t('recurringBusyFallback');
+        const sig = `${label}|${[...sr.days].sort().join(',')}|${startMin}|${endMin}`;
+        if (existingKeys.has(sig)) continue;
+        existingKeys.add(sig);
+
+        added.push({
+          id: `r-saved-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label,
+          days: [...sr.days],
+          startMin,
+          endMin,
+          isPublicLabel: !!sr.isPublicLabel,
+          enabled: true,
+          exceptions: [],
+        });
+      }
+
+      if (added.length === 0) {
+        showToast(t('toastImportedRoutines', { n: 0 }), 'info');
+        return;
+      }
+
+      const nextRules = [...activeUser.recurringRules, ...added];
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              participants: prev.participants.map((p) =>
+                p.id === activeUser.id ? { ...p, recurringRules: nextRules } : p
+              ),
+            }
+          : prev
+      );
+      const ok = await persistParticipantUpdate(activeUser.id, { recurringRules: nextRules });
+      if (ok) {
+        showToast(t('toastImportedRoutines', { n: added.length }), 'success');
+      }
+    } catch {
+      showToast(t('toastActionFailed'), 'warning');
+    }
+  };
+
+  const handleSaveToMyRoutines = async (rules: RecurringRule[]) => {
     if (rules.length === 0) {
       showToast(t('toastAddRuleFirst'), 'warning');
       return;
     }
-    const payload: SavedRoutine[] = rules.map((r) => ({
-      label: r.label,
-      days: [...r.days],
-      startMin: r.startMin,
-      endMin: r.endMin,
-      isPublicLabel: r.isPublicLabel,
-      enabled: r.enabled,
-    }));
-    saveRoutines(payload);
-    setSavedRoutines(payload);
-    showToast(t('toastSavedRoutine'), 'success');
+    try {
+      const existingRes = await fetch('/api/me/routines', {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const existingList: UserRoutineDTO[] = existingRes.ok
+        ? ((await existingRes.json()) as { routines?: UserRoutineDTO[] }).routines || []
+        : [];
+
+      const existingSigs = new Set(
+        existingList.map(
+          (r) => `${r.label}|${[...r.days].sort().join(',')}|${r.startMin}|${r.endMin}`
+        )
+      );
+
+      const merged = existingList.map((r) => ({
+        id: r.id,
+        label: r.label,
+        days: r.days,
+        startMin: r.startMin,
+        endMin: r.endMin,
+        isPublicLabel: r.isPublicLabel,
+        enabled: r.enabled,
+      }));
+
+      for (const r of rules) {
+        const sig = `${r.label}|${[...r.days].sort().join(',')}|${r.startMin}|${r.endMin}`;
+        if (existingSigs.has(sig)) continue;
+        existingSigs.add(sig);
+        merged.push({
+          id: `ur-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label: r.label,
+          days: [...r.days],
+          startMin: r.startMin,
+          endMin: r.endMin,
+          isPublicLabel: r.isPublicLabel,
+          enabled: r.enabled,
+        });
+      }
+
+      const putRes = await fetch('/api/me/routines', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ routines: merged }),
+      });
+      if (!putRes.ok) {
+        showToast(t('toastActionFailed'), 'warning');
+        return;
+      }
+      showToast(t('toastSavedToDbRoutines'), 'success');
+    } catch {
+      showToast(t('toastActionFailed'), 'warning');
+    }
   };
 
-  const handleApplyBrowserRoutine = () => {
-    if (!activeUser || savedRoutines.length === 0) return;
-    const added: RecurringRule[] = savedRoutines.map((sr) => {
-      const startMin = Math.max(
-        data.event.dayStartMin,
-        Math.min(data.event.dayEndMin - 30, sr.startMin ?? data.event.dayStartMin)
+  if (!data) {
+    if (fetchingEvent || (authLoading && initialErrorCode === 'UNAUTHENTICATED')) {
+      return (
+        <div className="space-y-4">
+          <Skeleton className="h-28 w-full rounded-xl" />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+            <Skeleton className="h-96 w-full rounded-xl" />
+            <Skeleton className="h-96 w-full rounded-xl" />
+          </div>
+        </div>
       );
-      const endMin = Math.max(startMin + 30, Math.min(data.event.dayEndMin, sr.endMin ?? data.event.dayEndMin));
-      return {
-        id: `r-saved-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        label: sr.label || t('recurringBusyFallback'),
-        days: [...sr.days],
-        startMin: data.event.mode === 'dateOnly' ? data.event.dayStartMin : startMin,
-        endMin: data.event.mode === 'dateOnly' ? data.event.dayEndMin : endMin,
-        isPublicLabel: !!sr.isPublicLabel,
-        enabled: sr.enabled !== false,
-        exceptions: [],
-      };
-    });
-    const nextRules = [...activeUser.recurringRules, ...added];
-    setData((prev) => ({
-      ...prev,
-      participants: prev.participants.map((p) => (p.id === activeUser.id ? { ...p, recurringRules: nextRules } : p)),
-    }));
-    persistParticipantUpdate(activeUser.id, { recurringRules: nextRules });
-    showToast(t('toastAppliedRoutine', { n: added.length }), 'success');
-  };
+    }
+
+    if (errorCode === 'GUILD_RESTRICTED') {
+      return (
+        <div className="mx-auto max-w-xl space-y-4 py-4">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-700 hover:text-brand-800 dark:text-teal-400 dark:hover:text-teal-300 transition-colors"
+          >
+            <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{t('backToEvents')}</span>
+          </Link>
+          <Alert kind="error" title={t('guildRestrictedTitle')}>
+            <div className="space-y-3">
+              <p>{t('guildRestrictedDescGeneric')}</p>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  href="/"
+                  className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-[#2c384a] dark:bg-[#161d27] dark:text-slate-100"
+                >
+                  {t('backToEvents')}
+                </Link>
+                <Link
+                  href="/account"
+                  className="inline-flex min-h-[36px] items-center rounded-lg bg-brand-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-800 dark:bg-teal-600"
+                >
+                  {t('navAccount')}
+                </Link>
+              </div>
+            </div>
+          </Alert>
+        </div>
+      );
+    }
+
+    if (errorCode === 'NOT_FOUND') {
+      return (
+        <div className="mx-auto max-w-xl space-y-4 py-4">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-700 hover:text-brand-800 dark:text-teal-400 dark:hover:text-teal-300 transition-colors"
+          >
+            <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{t('backToEvents')}</span>
+          </Link>
+          <Alert kind="error" title={t('eventNotFoundTitle')}>
+            {t('eventNotFoundDesc')}
+          </Alert>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-4 py-4">
+        <div className="mx-auto max-w-xl">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-700 hover:text-brand-800 dark:text-teal-400 dark:hover:text-teal-300 transition-colors"
+          >
+            <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{t('backToEvents')}</span>
+          </Link>
+        </div>
+        <SignInGate nextPath={`/e/${eventId}`} onSignedIn={fetchEvent} />
+      </div>
+    );
+  }
 
   const spotlightId = hoverSpotlightId || pinnedSpotlightId;
+  const hostParticipant = data.participants.find(
+    (p) => p.id === data.event.hostParticipantId
+  );
 
   const calendarSection = (
     <div className="space-y-3.5 min-w-0">
@@ -757,57 +934,82 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     <MyScheduleTab
       event={data.event}
       activeUser={activeUser}
-      savedRoutines={savedRoutines}
       onOpenJoinModal={() => setShowJoinModal(true)}
       onUpdateProfile={(name, color) => {
         if (!activeUser) return;
-        saveStoredProfile({ name, color });
-        setData((prev) => ({
-          ...prev,
-          participants: prev.participants.map((p) => (p.id === activeUser.id ? { ...p, name, color } : p)),
-        }));
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                participants: prev.participants.map((p) =>
+                  p.id === activeUser.id ? { ...p, name, color } : p
+                ),
+              }
+            : prev
+        );
         persistParticipantUpdate(activeUser.id, { name, color }).then((ok) => {
           if (ok) showToast(t('toastProfileSaved'), 'success');
         });
       }}
       onConfirmAvailability={() => {
         if (!activeUser) return;
-        setData((prev) => ({
-          ...prev,
-          participants: prev.participants.map((p) =>
-            p.id === activeUser.id ? { ...p, status: 'responded' } : p
-          ),
-        }));
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                participants: prev.participants.map((p) =>
+                  p.id === activeUser.id ? { ...p, status: 'responded' } : p
+                ),
+              }
+            : prev
+        );
         persistParticipantUpdate(activeUser.id, { status: 'responded' }).then((ok) => {
           if (ok) showToast(t('toastMovedJoined', { name: activeUser.name }), 'success');
         });
       }}
       onMarkAllFree={() => {
         if (!activeUser) return;
-        setData((prev) => ({
-          ...prev,
-          participants: prev.participants.map((p) =>
-            p.id === activeUser.id ? { ...p, status: 'responded', manualBusy: [], recurringRules: [] } : p
-          ),
-        }));
-        persistParticipantUpdate(activeUser.id, { status: 'responded', manualBusy: [], recurringRules: [] }).then(
-          (ok) => {
-            if (ok) showToast(t('toastMarkedAllFree', { name: activeUser.name }), 'success');
-          }
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                participants: prev.participants.map((p) =>
+                  p.id === activeUser.id
+                    ? { ...p, status: 'responded', manualBusy: [], recurringRules: [] }
+                    : p
+                ),
+              }
+            : prev
         );
+        persistParticipantUpdate(activeUser.id, {
+          status: 'responded',
+          manualBusy: [],
+          recurringRules: [],
+        }).then((ok) => {
+          if (ok) showToast(t('toastMarkedAllFree', { name: activeUser.name }), 'success');
+        });
       }}
       onUpdateSchedule={(nextManualBusy, nextRules) => {
         if (!activeUser) return;
-        setData((prev) => ({
-          ...prev,
-          participants: prev.participants.map((p) =>
-            p.id === activeUser.id ? { ...p, manualBusy: nextManualBusy, recurringRules: nextRules } : p
-          ),
-        }));
-        persistParticipantUpdate(activeUser.id, { manualBusy: nextManualBusy, recurringRules: nextRules });
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                participants: prev.participants.map((p) =>
+                  p.id === activeUser.id
+                    ? { ...p, manualBusy: nextManualBusy, recurringRules: nextRules }
+                    : p
+                ),
+              }
+            : prev
+        );
+        persistParticipantUpdate(activeUser.id, {
+          manualBusy: nextManualBusy,
+          recurringRules: nextRules,
+        });
       }}
-      onSaveBrowserRoutine={handleSaveBrowserRoutine}
-      onApplyBrowserRoutine={handleApplyBrowserRoutine}
+      onImportSavedRoutines={handleImportSavedRoutines}
+      onSaveToMyRoutines={handleSaveToMyRoutines}
       onToast={showToast}
     />
   );
@@ -829,6 +1031,8 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
 
       <TopBar
         event={data.event}
+        hostAvatarUrl={hostParticipant?.avatarUrl}
+        hostColor={hostParticipant?.color}
         isHost={data.viewer.isHost}
         onShareLink={handleShareLink}
         onOpenEdit={() => setShowEditModal(true)}
@@ -892,44 +1096,44 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         <section aria-label={t('mobileTabCalendar')}>{calendarSection}</section>
         <aside>
           <Card padding="sm" className="flex flex-col space-y-3 h-fit">
-          <div
-            role="tablist"
-            aria-label="Sidebar panels"
-            className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-[#2c384a] dark:bg-[#131922]"
-          >
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightTab === 'participants'}
-              onClick={() => setRightTab('participants')}
-              className={cx(
-                'min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer',
-                rightTab === 'participants'
-                  ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-              )}
+            <div
+              role="tablist"
+              aria-label="Sidebar panels"
+              className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-[#2c384a] dark:bg-[#131922]"
             >
-              {t('tabParticipants', { n: data.participants.length })}
-            </button>
-            <button
-              type="button"
-              role="tab"
-              aria-selected={rightTab === 'mySchedule'}
-              onClick={() => setRightTab('mySchedule')}
-              className={cx(
-                'min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1',
-                rightTab === 'mySchedule'
-                  ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
-                  : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
-              )}
-            >
-              <span>{t('tabMySchedule')}</span>
-              {activeUser?.status === 'pending' && (
-                <span className="inline-block w-2 h-2 rounded-full bg-amber-500" aria-hidden="true" />
-              )}
-            </button>
-          </div>
-          {rightTab === 'participants' ? participantsPanel : mySchedulePanel}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === 'participants'}
+                onClick={() => setRightTab('participants')}
+                className={cx(
+                  'min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer',
+                  rightTab === 'participants'
+                    ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                )}
+              >
+                {t('tabParticipants', { n: data.participants.length })}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === 'mySchedule'}
+                onClick={() => setRightTab('mySchedule')}
+                className={cx(
+                  'min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1',
+                  rightTab === 'mySchedule'
+                    ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                )}
+              >
+                <span>{t('tabMySchedule')}</span>
+                {activeUser?.status === 'pending' && (
+                  <span className="inline-block w-2 h-2 rounded-full bg-amber-500" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+            {rightTab === 'participants' ? participantsPanel : mySchedulePanel}
           </Card>
         </aside>
       </div>
@@ -943,20 +1147,18 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
 
       {showJoinModal && (
         <JoinModal
+          eventId={eventId}
           participants={data.participants}
           onClose={() => setShowJoinModal(false)}
-          onJoin={handleJoinGuest}
-          onRejoin={handleRejoin}
+          onJoin={handleJoin}
         />
       )}
 
       {showEditModal && data.viewer.isHost && (
         <EditEventModal
           event={data.event}
-          hostToken={creds.hostToken || null}
           onClose={() => setShowEditModal(false)}
           onSave={handleSaveEventEdits}
-          onCopyHostLink={handleCopyHostLink}
           onToast={showToast}
         />
       )}

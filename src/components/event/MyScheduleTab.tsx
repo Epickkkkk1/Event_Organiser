@@ -1,6 +1,6 @@
 'use client';
 
-import { X } from 'lucide-react';
+import { Download, Upload, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { ColorPicker } from '@/components/ColorPicker';
@@ -8,19 +8,18 @@ import { DatePicker } from '@/components/DatePicker';
 import { Alert, Button, cx } from '@/components/ui';
 import { summarizeManualRanges, summarizeRuleExceptions } from '@/lib/consensus';
 import { expandSlotsRange, formatMinutes, getDateRangeArray, getDayNames } from '@/lib/dates';
-import type { EventDTO, ParticipantDTO, RecurringRule, SavedRoutine } from '@/lib/types';
+import type { EventDTO, ParticipantDTO, RecurringRule } from '@/lib/types';
 
 interface MyScheduleTabProps {
   event: EventDTO;
   activeUser: ParticipantDTO | null;
-  savedRoutines: SavedRoutine[];
   onOpenJoinModal: () => void;
   onUpdateProfile: (name: string, color: string) => void;
   onConfirmAvailability: () => void;
   onMarkAllFree: () => void;
   onUpdateSchedule: (nextManualBusy: string[], nextRules: RecurringRule[]) => void;
-  onSaveBrowserRoutine: (rules: RecurringRule[]) => void;
-  onApplyBrowserRoutine: () => void;
+  onImportSavedRoutines: () => Promise<void>;
+  onSaveToMyRoutines: (rules: RecurringRule[]) => Promise<void>;
   onToast: (msg: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -30,19 +29,20 @@ const INPUT_CLASS =
 export function MyScheduleTab({
   event,
   activeUser,
-  savedRoutines,
   onOpenJoinModal,
   onUpdateProfile,
   onConfirmAvailability,
   onMarkAllFree,
   onUpdateSchedule,
-  onSaveBrowserRoutine,
-  onApplyBrowserRoutine,
+  onImportSavedRoutines,
+  onSaveToMyRoutines,
   onToast,
 }: MyScheduleTabProps) {
   const { lang, t } = useAppPreferences();
   const [editName, setEditName] = useState(activeUser?.name || '');
   const [editColor, setEditColor] = useState(activeUser?.color || '');
+  const [importingRoutines, setImportingRoutines] = useState(false);
+  const [savingRoutines, setSavingRoutines] = useState(false);
 
   const [manualStartDate, setManualStartDate] = useState(event.searchStart);
   const [manualEndDate, setManualEndDate] = useState(event.searchStart);
@@ -493,20 +493,30 @@ export function MyScheduleTab({
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => onSaveBrowserRoutine(activeUser.recurringRules)}
+            busy={importingRoutines}
+            onClick={async () => {
+              setImportingRoutines(true);
+              await onImportSavedRoutines();
+              setImportingRoutines(false);
+            }}
             className="flex-1 min-h-[40px] sm:min-h-[36px]"
           >
-            {t('saveRoutineBtn')}
+            <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t('importSavedRoutinesBtn')}</span>
           </Button>
           <Button
             variant="secondary"
             size="sm"
-            disabled={savedRoutines.length === 0}
-            onClick={onApplyBrowserRoutine}
+            busy={savingRoutines}
+            onClick={async () => {
+              setSavingRoutines(true);
+              await onSaveToMyRoutines(activeUser.recurringRules);
+              setSavingRoutines(false);
+            }}
             className="flex-1 min-h-[40px] sm:min-h-[36px]"
           >
-            {t('applyRoutineBtn')}
-            {savedRoutines.length > 0 ? ` (${savedRoutines.length})` : ''}
+            <Upload className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t('saveToMyRoutinesBtn')}</span>
           </Button>
         </div>
       </div>
