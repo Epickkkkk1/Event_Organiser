@@ -215,10 +215,13 @@ export function CalendarPanel({
             const isPreview = previewSet.has(dateStr);
             const isInspected = inspectedCellKey === dateStr;
 
-            const cellBg =
+            let cellBg =
               viewMode === 'heatmap'
                 ? getHeatmapCellStyle(details.busyList.length, details.respondedCount)
                 : 'var(--card)';
+            if (viewMode === 'bars' && activeInfo?.isBusy && activeUser) {
+              cellBg = `color-mix(in srgb, ${activeUser.color} 14%, var(--card))`;
+            }
 
             let outline = '';
             if (isConfirmed) outline = '2px solid var(--success)';
@@ -405,6 +408,8 @@ export function CalendarPanel({
                     let cellBg = 'var(--card)';
                     if (viewMode === 'heatmap') {
                       cellBg = getHeatmapCellStyle(details.busyList.length, details.respondedCount);
+                    } else if (activeInfo?.isBusy && activeUser) {
+                      cellBg = `color-mix(in srgb, ${activeUser.color} 14%, var(--card))`;
                     } else if (details.busyList.length === 0 && details.respondedCount > 0) {
                       cellBg = 'color-mix(in srgb, var(--success) 7%, var(--card))';
                     }

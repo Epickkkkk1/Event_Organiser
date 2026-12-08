@@ -160,8 +160,8 @@ html.dark :focus-visible {
     -45deg,
     transparent,
     transparent 5px,
-    color-mix(in srgb, var(--foreground) 12%, transparent) 5px,
-    color-mix(in srgb, var(--foreground) 12%, transparent) 7px
+    color-mix(in srgb, var(--foreground) 16%, transparent) 5px,
+    color-mix(in srgb, var(--foreground) 16%, transparent) 7px
   );
 }
 
