@@ -20,6 +20,7 @@ export interface UserRoutineRow {
   end_min: number;
   is_public_label: number;
   enabled: number;
+  exceptions_json?: string;
   created_at: number;
 }
 

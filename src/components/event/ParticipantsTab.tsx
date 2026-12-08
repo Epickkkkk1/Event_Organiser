@@ -1,12 +1,13 @@
 'use client';
 
-import { AtSign, Check, X } from 'lucide-react';
+import { AtSign, Check, LogOut, X } from 'lucide-react';
+import Link from 'next/link';
 import { useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { UserAvatar } from '@/components/UserAvatar';
 import { Alert, Badge, Button, cx } from '@/components/ui';
 import { getVisibleRuleLabel, summarizeManualRanges, summarizeRuleExceptions } from '@/lib/consensus';
-import { formatMinutes, getDayNames } from '@/lib/dates';
+import { formatDateSpan, formatMinutes, getDayNames } from '@/lib/dates';
 import { formatPendingMentions } from '@/lib/discordFormat';
 import type { ConsensusMatch, EventDTO, ParticipantDTO } from '@/lib/types';
 
@@ -24,6 +25,7 @@ interface ParticipantsTabProps {
   onToggleRequired: (p: ParticipantDTO) => void;
   onResetLocalRequired: () => void;
   onRemoveParticipant: (pid: string) => void;
+  onLeaveEvent?: () => void;
   onGotoMySchedule: () => void;
   onOpenJoinModal: () => void;
 }
@@ -42,6 +44,7 @@ export function ParticipantsTab({
   onToggleRequired,
   onResetLocalRequired,
   onRemoveParticipant,
+  onLeaveEvent,
   onGotoMySchedule,
   onOpenJoinModal,
 }: ParticipantsTabProps) {
@@ -104,7 +107,8 @@ export function ParticipantsTab({
             const isSpotlit = spotlightId === p.id;
             const manualRanges = summarizeManualRanges(event.mode, p.manualBusy, lang);
             const enabledRules = p.recurringRules.filter((r) => r.enabled);
-            const entryCount = manualRanges.length + enabledRules.length;
+            const accountBlocks = p.accountBusyBlocks || [];
+            const entryCount = manualRanges.length + enabledRules.length + accountBlocks.length;
             const totalBusySummary =
               entryCount === 0
                 ? t('allFree')
@@ -192,6 +196,18 @@ export function ParticipantsTab({
                         <X className="w-3.5 h-3.5" aria-hidden="true" />
                       </button>
                     )}
+                    {!isHost && activeUser?.id === p.id && p.id !== event.hostParticipantId && onLeaveEvent && (
+                      <button
+                        type="button"
+                        onClick={onLeaveEvent}
+                        title={t('leaveEventBtn')}
+                        aria-label={t('leaveEventBtn')}
+                        className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50/80 text-xs font-medium text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300 dark:hover:bg-red-950/50 transition-colors cursor-pointer"
+                      >
+                        <LogOut className="w-3 h-3" aria-hidden="true" />
+                        <span>{t('leaveEventShort')}</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
@@ -248,6 +264,33 @@ export function ParticipantsTab({
                         {mr.label}
                       </div>
                     ))}
+                    {accountBlocks.map((b) => {
+                      const span = formatDateSpan(b.dateStart, b.dateEnd, lang);
+                      const timeStr =
+                        b.startMin !== null && b.endMin !== null
+                          ? `${formatMinutes(b.startMin)}–${formatMinutes(b.endMin)}`
+                          : t('allDayBusyTag');
+                      const isOwnerOrPublic = activeUser?.id === p.id || b.isPublicLabel;
+                      const labelText = isOwnerOrPublic && b.label ? b.label : t('busyFallback');
+                      return (
+                        <div
+                          key={b.id}
+                          className="rounded-lg bg-white border border-slate-200 px-2.5 py-1.5 text-slate-600 flex items-center justify-between gap-2 dark:bg-[#161d27] dark:border-[#242e3d] dark:text-slate-300"
+                        >
+                          <span className="truncate">
+                            {span} · {timeStr} · {labelText}
+                          </span>
+                          {b.source === 'confirmedEvent' && b.eventId ? (
+                            <Link
+                              href={`/e/${b.eventId}`}
+                              className="shrink-0 text-[11px] font-medium text-brand-700 hover:underline dark:text-teal-400"
+                            >
+                              {t('viewEventLink')}
+                            </Link>
+                          ) : null}
+                        </div>
+                      );
+                    })}
                     <Button
                       variant="secondary"
                       size="sm"
@@ -334,6 +377,18 @@ export function ParticipantsTab({
                       className="min-h-[32px] min-w-[32px] inline-flex items-center justify-center rounded-lg text-slate-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-950/40 dark:hover:text-red-400 transition-colors cursor-pointer"
                     >
                       <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                  {!isHost && activeUser?.id === p.id && p.id !== event.hostParticipantId && onLeaveEvent && (
+                    <button
+                      type="button"
+                      onClick={onLeaveEvent}
+                      title={t('leaveEventBtn')}
+                      aria-label={t('leaveEventBtn')}
+                      className="min-h-[32px] px-2 inline-flex items-center gap-1 rounded-lg border border-red-200 bg-red-50/80 text-xs font-medium text-red-700 hover:bg-red-100 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-300 dark:hover:bg-red-950/50 transition-colors cursor-pointer"
+                    >
+                      <LogOut className="w-3 h-3" aria-hidden="true" />
+                      <span>{t('leaveEventShort')}</span>
                     </button>
                   )}
                 </div>

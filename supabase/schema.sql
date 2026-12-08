@@ -23,8 +23,11 @@ CREATE TABLE IF NOT EXISTS public.user_routines (
   end_min INTEGER NOT NULL DEFAULT 1080,
   is_public_label INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
+  exceptions_json TEXT NOT NULL DEFAULT '[]',
   created_at BIGINT NOT NULL
 );
+
+ALTER TABLE public.user_routines ADD COLUMN IF NOT EXISTS exceptions_json TEXT NOT NULL DEFAULT '[]';
 
 CREATE INDEX IF NOT EXISTS idx_user_routines_user ON public.user_routines(user_id);
 

@@ -1,3 +1,4 @@
+import { parseHktDateTimeMs } from './dates';
 import type { EventDTO, ParticipantDTO } from './types';
 
 export type EventWithDiscord = EventDTO & {
@@ -40,14 +41,11 @@ export function formatDiscordTimestamp(
   if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
     return '';
   }
-  const [year, month, day] = parts;
   const totalMinutes =
     minOfDay !== null && minOfDay !== undefined && Number.isFinite(minOfDay)
       ? Math.max(0, Math.floor(minOfDay))
       : 0;
-  const hours = Math.floor(totalMinutes / 60);
-  const minutes = totalMinutes % 60;
-  const unix = Math.floor(new Date(year, month - 1, day, hours, minutes, 0, 0).getTime() / 1000);
+  const unix = Math.floor(parseHktDateTimeMs(dateStr, totalMinutes) / 1000);
   return `<t:${unix}:${style}>`;
 }
 

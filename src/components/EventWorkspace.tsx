@@ -18,7 +18,7 @@ import { MyScheduleTab } from './event/MyScheduleTab';
 import { ParticipantsTab } from './event/ParticipantsTab';
 import { TopBar } from './event/TopBar';
 import { computeConsensus, ruleCoversCell } from '@/lib/consensus';
-import { getDateRangeArray, parseCellKey } from '@/lib/dates';
+import { SLOT_STEP_MIN, expandSlotsRange, getDateRangeArray, parseCellKey } from '@/lib/dates';
 import { getBrowserSupabaseClient } from '@/lib/supabaseClient';
 import type {
   ConsensusMatch,
@@ -86,6 +86,7 @@ export function EventWorkspace({
   const [showEditModal, setShowEditModal] = useState(false);
   const [showDiscordEventModal, setShowDiscordEventModal] = useState(false);
   const [syncingDiscord, setSyncingDiscord] = useState(false);
+  const [leavingEvent, setLeavingEvent] = useState(false);
   const [confirmSliceCandidate, setConfirmSliceCandidate] = useState<ConsensusMatch | null>(null);
 
   const [isDragging, setIsDragging] = useState(false);
@@ -331,7 +332,7 @@ export function EventWorkspace({
       const keys: string[] = [];
       for (const d of getDateRangeArray(dMin, dMax)) {
         if (d < data.event.searchStart || d > data.event.searchEnd) continue;
-        for (let m = mMin; m <= mMax; m += 30) {
+        for (let m = mMin; m <= mMax; m += SLOT_STEP_MIN) {
           if (m >= data.event.dayStartMin && m < data.event.dayEndMin) {
             keys.push(`${d}|${m}`);
           }
@@ -360,7 +361,11 @@ export function EventWorkspace({
         } else if (dr.action === 'add-exception') {
           for (const rule of nextRules) {
             if (!rule.enabled) continue;
-            if (ruleCoversCell(data.event.mode, rule, dateStr, minute) && !rule.exceptions.includes(k)) {
+            if (
+              ruleCoversCell(data.event.mode, rule, dateStr, minute) &&
+              !rule.exceptions.includes(k) &&
+              !rule.exceptions.includes(dateStr)
+            ) {
               rule.exceptions.push(k);
             }
           }
@@ -368,7 +373,22 @@ export function EventWorkspace({
           for (const rule of nextRules) {
             if (!rule.enabled) continue;
             if (ruleCoversCell(data.event.mode, rule, dateStr, minute)) {
-              rule.exceptions = rule.exceptions.filter((ex) => ex !== k);
+              if (data.event.mode === 'timeSlot' && rule.exceptions.includes(dateStr)) {
+                const expanded = expandSlotsRange(
+                  dateStr,
+                  Math.max(data.event.dayStartMin, rule.startMin),
+                  Math.min(data.event.dayEndMin, rule.endMin),
+                  SLOT_STEP_MIN
+                );
+                rule.exceptions = rule.exceptions.filter((ex) => ex !== dateStr);
+                for (const slot of expanded) {
+                  if (slot !== k && !rule.exceptions.includes(slot)) {
+                    rule.exceptions.push(slot);
+                  }
+                }
+              } else {
+                rule.exceptions = rule.exceptions.filter((ex) => ex !== k);
+              }
             }
           }
         }
@@ -404,8 +424,11 @@ export function EventWorkspace({
       for (const rule of activeUser.recurringRules) {
         if (!rule.enabled) continue;
         if (ruleCoversCell(data.event.mode, rule, dateStr, minute)) {
-          if (rule.exceptions.includes(key)) hasExceptedRule = true;
-          else hasActiveRule = true;
+          if (rule.exceptions.includes(key) || rule.exceptions.includes(dateStr)) {
+            hasExceptedRule = true;
+          } else {
+            hasActiveRule = true;
+          }
         }
       }
 
@@ -585,7 +608,11 @@ export function EventWorkspace({
 
   const handleConfirmMatch = (match: ConsensusMatch) => {
     if (!data || !data.viewer.isHost) return;
-    if (data.event.durationMode === 'fixed' && match.unitCount > data.event.durationValue) {
+    const targetUnits =
+      data.event.mode === 'timeSlot'
+        ? data.event.durationValue * (30 / SLOT_STEP_MIN)
+        : data.event.durationValue;
+    if (data.event.durationMode === 'fixed' && match.unitCount > targetUnits) {
       setConfirmSliceCandidate(match);
       return;
     }
@@ -738,6 +765,32 @@ export function EventWorkspace({
     }
   };
 
+  const handleLeaveEvent = async () => {
+    if (!data || !activeUser || data.viewer.isHost || leavingEvent) return;
+    setLeavingEvent(true);
+    try {
+      const res = await fetch(`/api/events/${eventId}/participants/${activeUser.id}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        showToast(t('toastActionFailed'), 'warning');
+        return;
+      }
+      const updated = (await res.json()) as EventResponseDTO;
+      autoOpenedJoinRef.current = true;
+      setData(updated);
+      if (pinnedSpotlightId === activeUser.id) setPinnedSpotlightId(null);
+      setRightTab('participants');
+      setMobileTab('participants');
+      showToast(t('toastLeftEvent'), 'info');
+    } catch {
+      showToast(t('toastActionFailed'), 'warning');
+    } finally {
+      setLeavingEvent(false);
+    }
+  };
+
   const handleImportSavedRoutines = async () => {
     if (!activeUser || !data) return;
     try {
@@ -766,10 +819,10 @@ export function EventWorkspace({
       for (const sr of enabledRoutines) {
         const clampedStart = Math.max(
           data.event.dayStartMin,
-          Math.min(data.event.dayEndMin - 30, sr.startMin ?? data.event.dayStartMin)
+          Math.min(data.event.dayEndMin - SLOT_STEP_MIN, sr.startMin ?? data.event.dayStartMin)
         );
         const clampedEnd = Math.max(
-          clampedStart + 30,
+          clampedStart + SLOT_STEP_MIN,
           Math.min(data.event.dayEndMin, sr.endMin ?? data.event.dayEndMin)
         );
         const startMin = data.event.mode === 'dateOnly' ? data.event.dayStartMin : clampedStart;
@@ -787,7 +840,7 @@ export function EventWorkspace({
           endMin,
           isPublicLabel: !!sr.isPublicLabel,
           enabled: true,
-          exceptions: [],
+          exceptions: [...(sr.exceptions || [])],
         });
       }
 
@@ -816,9 +869,12 @@ export function EventWorkspace({
     }
   };
 
-  const handleSaveToMyRoutines = async (rules: RecurringRule[]) => {
+  const handleSaveToMyRoutines = async (
+    rules: RecurringRule[],
+    options?: { silent?: boolean }
+  ) => {
     if (rules.length === 0) {
-      showToast(t('toastAddRuleFirst'), 'warning');
+      if (!options?.silent) showToast(t('toastAddRuleFirst'), 'warning');
       return;
     }
     try {
@@ -844,12 +900,15 @@ export function EventWorkspace({
         endMin: r.endMin,
         isPublicLabel: r.isPublicLabel,
         enabled: r.enabled,
+        exceptions: r.exceptions || [],
       }));
 
+      let addedCount = 0;
       for (const r of rules) {
         const sig = `${r.label}|${[...r.days].sort().join(',')}|${r.startMin}|${r.endMin}`;
         if (existingSigs.has(sig)) continue;
         existingSigs.add(sig);
+        addedCount += 1;
         merged.push({
           id: `ur-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           label: r.label,
@@ -858,7 +917,12 @@ export function EventWorkspace({
           endMin: r.endMin,
           isPublicLabel: r.isPublicLabel,
           enabled: r.enabled,
+          exceptions: r.exceptions || [],
         });
+      }
+
+      if (options?.silent && addedCount === 0) {
+        return;
       }
 
       const putRes = await fetch('/api/me/routines', {
@@ -868,12 +932,12 @@ export function EventWorkspace({
         body: JSON.stringify({ routines: merged }),
       });
       if (!putRes.ok) {
-        showToast(t('toastActionFailed'), 'warning');
+        if (!options?.silent) showToast(t('toastActionFailed'), 'warning');
         return;
       }
-      showToast(t('toastSavedToDbRoutines'), 'success');
+      if (!options?.silent) showToast(t('toastSavedToDbRoutines'), 'success');
     } catch {
-      showToast(t('toastActionFailed'), 'warning');
+      if (!options?.silent) showToast(t('toastActionFailed'), 'warning');
     }
   };
 
@@ -1019,6 +1083,7 @@ export function EventWorkspace({
         setPreviewMatchId(null);
       }}
       onRemoveParticipant={handleRemoveParticipant}
+      onLeaveEvent={handleLeaveEvent}
       onGotoMySchedule={() => {
         setRightTab('mySchedule');
         setMobileTab('mySchedule');
@@ -1131,9 +1196,13 @@ export function EventWorkspace({
         hostAvatarUrl={hostParticipant?.avatarUrl}
         hostColor={hostParticipant?.color}
         isHost={data.viewer.isHost}
+        hasJoined={Boolean(activeUser)}
+        leavingEvent={leavingEvent}
         syncingDiscord={syncingDiscord}
         onShareLink={handleShareLink}
         onOpenEdit={() => setShowEditModal(true)}
+        onJoinEvent={() => setShowJoinModal(true)}
+        onLeaveEvent={handleLeaveEvent}
         onSyncDiscord={handleSyncDiscord}
         onOpenDiscordEventModal={() => setShowDiscordEventModal(true)}
       />

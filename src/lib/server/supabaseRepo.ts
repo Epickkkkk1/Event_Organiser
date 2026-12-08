@@ -103,6 +103,7 @@ function normalizeUserRoutineRow(row: Record<string, unknown>): UserRoutineRow {
     end_min: Number(row.end_min),
     is_public_label: Number(row.is_public_label),
     enabled: Number(row.enabled),
+    exceptions_json: typeof row.exceptions_json === 'string' ? row.exceptions_json : '[]',
     created_at: Number(row.created_at),
   };
 }
@@ -440,9 +441,20 @@ const supabaseRepo: EventRepository = {
     if (delErr) throw new Error(`Supabase delete user_routines failed: ${delErr.message}`);
 
     if (routines.length > 0) {
-      const normalized = routines.map((r) => ({ ...r, user_id: userId }));
+      const normalized = routines.map((r) => ({
+        ...r,
+        user_id: userId,
+        exceptions_json: r.exceptions_json ?? '[]',
+      }));
       const { error: insErr } = await sb.from('user_routines').insert(normalized);
-      if (insErr) throw new Error(`Supabase insert user_routines failed: ${insErr.message}`);
+      if (insErr && /exceptions_json/i.test(insErr.message)) {
+        console.warn('Supabase user_routines.exceptions_json column missing; run supabase/schema.sql');
+        const fallbackRows = normalized.map(({ exceptions_json: _ignored, ...rest }) => rest);
+        const retry = await sb.from('user_routines').insert(fallbackRows);
+        if (retry.error) throw new Error(`Supabase insert user_routines failed: ${retry.error.message}`);
+      } else if (insErr) {
+        throw new Error(`Supabase insert user_routines failed: ${insErr.message}`);
+      }
     }
 
     return supabaseRepo.getUserRoutines(userId);

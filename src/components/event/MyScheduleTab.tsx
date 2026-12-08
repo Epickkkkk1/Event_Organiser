@@ -7,7 +7,7 @@ import { ColorPicker } from '@/components/ColorPicker';
 import { DatePicker } from '@/components/DatePicker';
 import { Alert, Button, cx } from '@/components/ui';
 import { summarizeManualRanges, summarizeRuleExceptions } from '@/lib/consensus';
-import { expandSlotsRange, formatMinutes, getDateRangeArray, getDayNames } from '@/lib/dates';
+import { SLOT_STEP_MIN, expandSlotsRange, formatMinutes, getDateRangeArray, getDayNames } from '@/lib/dates';
 import type { EventDTO, ParticipantDTO, RecurringRule } from '@/lib/types';
 
 interface MyScheduleTabProps {
@@ -19,7 +19,7 @@ interface MyScheduleTabProps {
   onMarkAllFree: () => void;
   onUpdateSchedule: (nextManualBusy: string[], nextRules: RecurringRule[]) => void;
   onImportSavedRoutines: () => Promise<void>;
-  onSaveToMyRoutines: (rules: RecurringRule[]) => Promise<void>;
+  onSaveToMyRoutines: (rules: RecurringRule[], options?: { silent?: boolean }) => Promise<void>;
   onToast: (msg: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
@@ -53,7 +53,9 @@ export function MyScheduleTab({
   const [ruleLabel, setRuleLabel] = useState('');
   const [ruleDays, setRuleDays] = useState<number[]>([0, 1, 2, 3, 4]);
   const [ruleStartMin, setRuleStartMin] = useState(event.dayStartMin);
-  const [ruleEndMin, setRuleEndMin] = useState(Math.min(event.dayEndMin, 1080));
+  const [ruleEndMin, setRuleEndMin] = useState(
+    Math.min(event.dayEndMin, Math.max(event.dayStartMin + SLOT_STEP_MIN, 1080))
+  );
   const [rulePrivate, setRulePrivate] = useState(true);
 
   useEffect(() => {
@@ -70,7 +72,7 @@ export function MyScheduleTab({
     setManualStartMin(event.dayStartMin);
     setManualEndMin(Math.min(event.dayEndMin, event.dayStartMin + 120));
     setRuleStartMin(event.dayStartMin);
-    setRuleEndMin(Math.min(event.dayEndMin, 1080));
+    setRuleEndMin(Math.min(event.dayEndMin, Math.max(event.dayStartMin + SLOT_STEP_MIN, 1080)));
   }, [event.id, event.searchStart, event.dayStartMin, event.dayEndMin]);
 
   if (!activeUser) {
@@ -88,9 +90,9 @@ export function MyScheduleTab({
   const manualRanges = summarizeManualRanges(event.mode, activeUser.manualBusy, lang);
   const isPending = activeUser.status === 'pending';
 
-  const timeOptions = (start: number, end: number) => {
+  const timeOptions = (start: number, end: number, step = SLOT_STEP_MIN) => {
     const out: number[] = [];
-    for (let m = start; m <= end; m += 30) out.push(m);
+    for (let m = start; m <= end; m += step) out.push(m);
     return out;
   };
 
@@ -150,6 +152,7 @@ export function MyScheduleTab({
       exceptions: [],
     };
     onUpdateSchedule(activeUser.manualBusy, [...activeUser.recurringRules, newRule]);
+    void onSaveToMyRoutines([newRule], { silent: true });
     setRuleLabel('');
     onToast(t('toastAddedRule'), 'success');
   };
@@ -298,7 +301,7 @@ export function MyScheduleTab({
                 onChange={(e) => setManualStartMin(Number(e.target.value))}
                 className={INPUT_CLASS}
               >
-                {timeOptions(event.dayStartMin, event.dayEndMin - 30).map((m) => (
+                {timeOptions(event.dayStartMin, event.dayEndMin - SLOT_STEP_MIN).map((m) => (
                   <option key={m} value={m}>
                     {formatMinutes(m)}
                   </option>
@@ -309,7 +312,7 @@ export function MyScheduleTab({
                 onChange={(e) => setManualEndMin(Number(e.target.value))}
                 className={INPUT_CLASS}
               >
-                {timeOptions(event.dayStartMin + 30, event.dayEndMin).map((m) => (
+                {timeOptions(event.dayStartMin + SLOT_STEP_MIN, event.dayEndMin).map((m) => (
                   <option key={m} value={m}>
                     {formatMinutes(m)}
                   </option>
@@ -454,7 +457,7 @@ export function MyScheduleTab({
                 onChange={(e) => setRuleStartMin(Number(e.target.value))}
                 className={INPUT_CLASS}
               >
-                {timeOptions(event.dayStartMin, event.dayEndMin - 30).map((m) => (
+                {timeOptions(event.dayStartMin, event.dayEndMin - SLOT_STEP_MIN).map((m) => (
                   <option key={m} value={m}>
                     {formatMinutes(m)}
                   </option>
@@ -465,7 +468,7 @@ export function MyScheduleTab({
                 onChange={(e) => setRuleEndMin(Number(e.target.value))}
                 className={INPUT_CLASS}
               >
-                {timeOptions(event.dayStartMin + 30, event.dayEndMin).map((m) => (
+                {timeOptions(event.dayStartMin + SLOT_STEP_MIN, event.dayEndMin).map((m) => (
                   <option key={m} value={m}>
                     {formatMinutes(m)}
                   </option>

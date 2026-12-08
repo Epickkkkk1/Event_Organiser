@@ -4,7 +4,7 @@ import { CalendarPlus, Volume2, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { Card, Spinner } from '@/components/ui';
-import { formatDateSpan, formatDateWithDay, formatMinutes, parseCellKey } from '@/lib/dates';
+import { SLOT_STEP_MIN, formatDateSpan, formatDateWithDay, formatMinutes, parseCellKey } from '@/lib/dates';
 import type { DiscordGuildChannels, DiscordGuildsResponse, EventWithDiscord } from '@/lib/discordFormat';
 import type { ConsensusMatch } from '@/lib/types';
 
@@ -31,7 +31,7 @@ export function ConfirmSliceModal({
   const [postAnnouncement, setPostAnnouncement] = useState(Boolean(event.discordChannelId));
   const [submitting, setSubmitting] = useState(false);
 
-  const K = event.durationValue;
+  const K = event.mode === 'timeSlot' ? event.durationValue * (30 / SLOT_STEP_MIN) : event.durationValue;
   const slices: { idx: number; label: string; keys: string[] }[] = [];
 
   useEffect(() => {
@@ -101,7 +101,7 @@ export function ConfirmSliceModal({
       event.mode === 'dateOnly'
         ? formatDateSpan(first.dateStr, last.dateStr, lang, true)
         : `${formatDateWithDay(first.dateStr, lang)} · ${formatMinutes(first.minute ?? 0)}–${formatMinutes(
-            (last.minute ?? 0) + 30
+            (last.minute ?? 0) + SLOT_STEP_MIN
           )}`;
     slices.push({ idx: i, label, keys: sliceKeys });
   }

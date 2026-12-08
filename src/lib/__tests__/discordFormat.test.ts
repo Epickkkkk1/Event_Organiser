@@ -21,12 +21,14 @@ function makeParticipant(overrides: Partial<ParticipantDTO>): ParticipantDTO {
 }
 
 describe('discordFormat helpers', () => {
-  it('formats date and optional minute-of-day into <t:UNIX:STYLE> tags', () => {
-    const expectedSlotUnix = Math.floor(new Date(2026, 4, 15, 18, 30, 0, 0).getTime() / 1000);
+  it('formats date and optional minute-of-day into HKT <t:UNIX:STYLE> tags', () => {
+    // 2026-05-15 18:30 HKT (UTC+8) = 2026-05-15T10:30:00.000Z
+    const expectedSlotUnix = Math.floor(Date.parse('2026-05-15T10:30:00.000Z') / 1000);
     expect(formatDiscordTimestamp('2026-05-15', 1110, 'F')).toBe(`<t:${expectedSlotUnix}:F>`);
     expect(formatDiscordTimestamp('2026-05-15', 1110, 'R')).toBe(`<t:${expectedSlotUnix}:R>`);
 
-    const expectedDateUnix = Math.floor(new Date(2026, 4, 15, 0, 0, 0, 0).getTime() / 1000);
+    // 2026-05-15 00:00 HKT (UTC+8) = 2026-05-14T16:00:00.000Z
+    const expectedDateUnix = Math.floor(Date.parse('2026-05-14T16:00:00.000Z') / 1000);
     expect(formatDiscordTimestamp('2026-05-15', null)).toBe(`<t:${expectedDateUnix}:F>`);
     expect(formatDiscordTimestamp('invalid', 0)).toBe('');
   });

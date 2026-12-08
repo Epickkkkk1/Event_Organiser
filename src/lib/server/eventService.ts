@@ -1,7 +1,7 @@
 import { nanoid } from 'nanoid';
-import { getParticipantCellInfo, validateEventDatesAndDuration } from '../consensus';
+import { busyBlockCoversCell, getParticipantCellInfo, validateEventDatesAndDuration } from '../consensus';
 import { PRESET_COLORS } from '../colors';
-import { parseCellKey } from '../dates';
+import { addDays, diffDays, getWeekdayMon0, parseCellKey, SLOT_STEP_MIN } from '../dates';
 import type {
   ConfirmedWindow,
   DiscordGuildSummary,
@@ -109,6 +109,7 @@ export function toUserRoutineDTO(row: UserRoutineRow): UserRoutineDTO {
     endMin: row.end_min,
     isPublicLabel: row.is_public_label === 1,
     enabled: row.enabled === 1,
+    exceptions: safeParseJson<string[]>(row.exceptions_json, []),
     createdAt: row.created_at,
   };
 }
@@ -288,6 +289,146 @@ export async function listEventsForSession(session: SessionPayload): Promise<Das
   return items;
 }
 
+export const EVSYNC_PREFIX = 'evsync:';
+
+function copyUserRoutinesToRuleRows(
+  participantId: string,
+  savedRoutines: UserRoutineRow[],
+  baseNow: number
+): RuleRow[] {
+  return savedRoutines.map((r, idx) => ({
+    id: nanoid(10),
+    participant_id: participantId,
+    label: r.label,
+    days_json: r.days_json,
+    start_min: r.start_min,
+    end_min: r.end_min,
+    is_public_label: r.is_public_label,
+    enabled: r.enabled,
+    exceptions_json: r.exceptions_json ?? '[]',
+    created_at: baseNow + idx,
+  }));
+}
+
+export function manualBusyToBusyBlocks(
+  mode: EventMode,
+  manualBusy: string[],
+  eventId: string,
+  userId: string
+): UserBusyBlockRow[] {
+  const unique = [...new Set(manualBusy.filter((k) => typeof k === 'string' && k.trim().length > 0))];
+  if (unique.length === 0) return [];
+  const now = Date.now();
+  const rows: UserBusyBlockRow[] = [];
+
+  if (mode === 'dateOnly') {
+    const sorted = unique.sort();
+    let runStart = sorted[0];
+    let runEnd = sorted[0];
+    for (let i = 1; i < sorted.length; i++) {
+      if (diffDays(runEnd, sorted[i]) === 1) {
+        runEnd = sorted[i];
+      } else {
+        rows.push({
+          id: `${EVSYNC_PREFIX}${eventId}:${runStart}:${runEnd}`,
+          user_id: userId,
+          date_start: runStart,
+          date_end: runEnd,
+          start_min: null,
+          end_min: null,
+          label: '',
+          is_public_label: 0,
+          created_at: now + rows.length,
+        });
+        runStart = sorted[i];
+        runEnd = sorted[i];
+      }
+    }
+    rows.push({
+      id: `${EVSYNC_PREFIX}${eventId}:${runStart}:${runEnd}`,
+      user_id: userId,
+      date_start: runStart,
+      date_end: runEnd,
+      start_min: null,
+      end_min: null,
+      label: '',
+      is_public_label: 0,
+      created_at: now + rows.length,
+    });
+    return rows;
+  }
+
+  const byDate = new Map<string, number[]>();
+  for (const k of unique) {
+    const { dateStr, minute } = parseCellKey('timeSlot', k);
+    if (!dateStr || minute === null || !Number.isFinite(minute)) continue;
+    if (!byDate.has(dateStr)) byDate.set(dateStr, []);
+    byDate.get(dateStr)!.push(minute);
+  }
+
+  for (const dateStr of [...byDate.keys()].sort()) {
+    const mins = [...new Set(byDate.get(dateStr)!)].sort((a, b) => a - b);
+    const has15Diff = mins.some((m, idx) => idx > 0 && m - mins[idx - 1] === SLOT_STEP_MIN);
+    const has30Diff = mins.some((m, idx) => idx > 0 && m - mins[idx - 1] === 30);
+    const step = !has15Diff && has30Diff && mins.every((m) => m % 30 === 0) ? 30 : SLOT_STEP_MIN;
+
+    let rStart = mins[0];
+    let rPrev = mins[0];
+    for (let i = 1; i < mins.length; i++) {
+      if (mins[i] - rPrev === step) {
+        rPrev = mins[i];
+      } else {
+        rows.push({
+          id: `${EVSYNC_PREFIX}${eventId}:${dateStr}:${rStart}:${rPrev + step}`,
+          user_id: userId,
+          date_start: dateStr,
+          date_end: dateStr,
+          start_min: rStart,
+          end_min: rPrev + step,
+          label: '',
+          is_public_label: 0,
+          created_at: now + rows.length,
+        });
+        rStart = mins[i];
+        rPrev = mins[i];
+      }
+    }
+    rows.push({
+      id: `${EVSYNC_PREFIX}${eventId}:${dateStr}:${rStart}:${rPrev + step}`,
+      user_id: userId,
+      date_start: dateStr,
+      date_end: dateStr,
+      start_min: rStart,
+      end_min: rPrev + step,
+      label: '',
+      is_public_label: 0,
+      created_at: now + rows.length,
+    });
+  }
+
+  return rows;
+}
+
+async function syncManualBusyToAccount(
+  repo: EventRepository,
+  eventId: string,
+  mode: EventMode,
+  userId: string,
+  manualBusy: string[]
+): Promise<void> {
+  const prefix = `${EVSYNC_PREFIX}${eventId}:`;
+  const existing = await repo.getUserBusyBlocks(userId);
+  for (const b of existing) {
+    if (b.id.startsWith(prefix)) {
+      await repo.deleteUserBusyBlock(userId, b.id);
+    }
+  }
+  const nextBlocks = manualBusyToBusyBlocks(mode, manualBusy, eventId, userId);
+  for (const block of nextBlocks) {
+    await repo.insertUserBusyBlock(block);
+  }
+}
+
 export async function createEvent(
   input: {
     title: string;
@@ -440,6 +581,26 @@ export async function createEvent(
 
   await repo.insertEventAndHost(eventRow, hostParticipantRow);
 
+  if (session) {
+    const savedRoutines = await repo.getUserRoutines(session.userId);
+    if (savedRoutines.length > 0) {
+      const ruleRows = copyUserRoutinesToRuleRows(hostParticipantId, savedRoutines, now);
+      await repo.updateParticipantAndRules(
+        eventId,
+        hostParticipantId,
+        {
+          name: resolvedHostName,
+          color: hostColor,
+          status: 'pending',
+          required_by_host: 1,
+          manual_busy_json: '[]',
+        },
+        ruleRows,
+        now
+      );
+    }
+  }
+
   return {
     eventId,
     hostToken,
@@ -452,8 +613,8 @@ export async function createEvent(
 export async function getConfirmedEventBusyBlocksByUser(params: {
   repo?: EventRepository;
   userIds: string[];
-  rangeStart: string;
-  rangeEnd: string;
+  rangeStart?: string;
+  rangeEnd?: string;
   excludeEventId?: string;
   viewerUserId: string | null;
   viewerGuildIds: string[];
@@ -481,7 +642,10 @@ export async function getConfirmedEventBusyBlocksByUser(params: {
     ) {
       continue;
     }
-    if (confirmed.dateEnd < params.rangeStart || confirmed.dateStart > params.rangeEnd) {
+    if (params.rangeStart && confirmed.dateEnd < params.rangeStart) {
+      continue;
+    }
+    if (params.rangeEnd && confirmed.dateStart > params.rangeEnd) {
       continue;
     }
     overlapping.push({ ev, confirmed });
@@ -643,13 +807,25 @@ async function buildSanitizedEvent(
   ];
   const allManualBusyBlocksByUser = new Map<string, UserBusyBlockRow[]>();
   const busyBlocksByUser = new Map<string, UserBusyBlockRow[]>();
-  const busyBlockRows = await repo.getUserBusyBlocksByUserIds(discordUserIds);
+  const sameEventPrefix = `${EVSYNC_PREFIX}${rawEvent.id}:`;
+  const [busyBlockRows, userRoutineRows] = await Promise.all([
+    repo.getUserBusyBlocksByUserIds(discordUserIds),
+    repo.getUserRoutinesByUserIds(discordUserIds),
+  ]);
+  const userRoutinesByUser = new Map<string, UserRoutineRow[]>();
+  for (const ur of userRoutineRows) {
+    if (!userRoutinesByUser.has(ur.user_id)) {
+      userRoutinesByUser.set(ur.user_id, []);
+    }
+    userRoutinesByUser.get(ur.user_id)!.push(ur);
+  }
   for (const b of busyBlockRows) {
     if (!allManualBusyBlocksByUser.has(b.user_id)) {
       allManualBusyBlocksByUser.set(b.user_id, []);
     }
     allManualBusyBlocksByUser.get(b.user_id)!.push(b);
 
+    if (b.id.startsWith(sameEventPrefix)) continue;
     if (b.date_end < rawEvent.search_start || b.date_start > rawEvent.search_end) continue;
     if (!busyBlocksByUser.has(b.user_id)) {
       busyBlocksByUser.set(b.user_id, []);
@@ -676,21 +852,35 @@ async function buildSanitizedEvent(
   const participants: ParticipantDTO[] = participantRows.map((p) => {
     const isOwner = viewerParticipantId !== null && p.id === viewerParticipantId;
     const rawRules = rulesByParticipant.get(p.id) || [];
+    const userSavedRoutines = p.discord_user_id ? userRoutinesByUser.get(p.discord_user_id) || [] : [];
     const rawBusyBlocks = p.discord_user_id ? busyBlocksByUser.get(p.discord_user_id) || [] : [];
     const confirmedBlocks = p.discord_user_id ? confirmedBlocksByUser.get(p.discord_user_id) || [] : [];
 
     const recurringRules: RecurringRule[] = rawRules
       .filter((r) => isOwner || r.enabled === 1)
-      .map((r) => ({
-        id: r.id,
-        label: isOwner || r.is_public_label === 1 ? r.label : '',
-        days: safeParseJson<number[]>(r.days_json, []),
-        startMin: r.start_min,
-        endMin: r.end_min,
-        isPublicLabel: r.is_public_label === 1,
-        enabled: r.enabled === 1,
-        exceptions: safeParseJson<string[]>(r.exceptions_json, []),
-      }));
+      .map((r) => {
+        const ruleExceptions = safeParseJson<string[]>(r.exceptions_json, []);
+        const matchingRoutine = userSavedRoutines.find(
+          (ur) =>
+            ur.days_json === r.days_json &&
+            ur.label === r.label &&
+            (rawEvent.mode === 'dateOnly' || (ur.start_min === r.start_min && ur.end_min === r.end_min))
+        );
+        const routineExceptions = matchingRoutine
+          ? safeParseJson<string[]>(matchingRoutine.exceptions_json, [])
+          : [];
+        const mergedExceptions = [...new Set([...ruleExceptions, ...routineExceptions])];
+        return {
+          id: r.id,
+          label: isOwner || r.is_public_label === 1 ? r.label : '',
+          days: safeParseJson<number[]>(r.days_json, []),
+          startMin: r.start_min,
+          endMin: r.end_min,
+          isPublicLabel: r.is_public_label === 1,
+          enabled: r.enabled === 1,
+          exceptions: mergedExceptions,
+        };
+      });
 
     const accountBusyBlocks: UserBusyBlockDTO[] = [
       ...rawBusyBlocks.map((b) => ({
@@ -906,7 +1096,12 @@ export async function confirmEvent(
   }
 
   const fullState = (await getSanitizedEvent(eventId, viewerAuth))!;
-  const sortedKeys = [...keys];
+  const sortedKeys = [...keys].sort((a, b) => {
+    const pa = parseCellKey(rawEvent.mode, a);
+    const pb = parseCellKey(rawEvent.mode, b);
+    if (pa.dateStr !== pb.dateStr) return pa.dateStr.localeCompare(pb.dateStr);
+    return (pa.minute ?? 0) - (pb.minute ?? 0);
+  });
   const firstMeta = parseCellKey(rawEvent.mode, sortedKeys[0]);
   const lastMeta = parseCellKey(rawEvent.mode, sortedKeys[sortedKeys.length - 1]);
   const responded = fullState.participants.filter((p) => p.status === 'responded');
@@ -917,11 +1112,29 @@ export async function confirmEvent(
     if (busyHere) busyNames.push(p.name);
   }
 
+  let endMin: number | null = null;
+  if (lastMeta.minute !== null) {
+    let step = SLOT_STEP_MIN;
+    const sameDateMins = sortedKeys
+      .map((k) => parseCellKey(rawEvent.mode, k))
+      .filter((m) => m.dateStr === lastMeta.dateStr && m.minute !== null)
+      .map((m) => m.minute as number)
+      .sort((a, b) => a - b);
+    if (sameDateMins.length >= 2) {
+      const has15 = sameDateMins.some((m, idx) => idx > 0 && m - sameDateMins[idx - 1] === SLOT_STEP_MIN);
+      const has30 = sameDateMins.some((m, idx) => idx > 0 && m - sameDateMins[idx - 1] === 30);
+      if (!has15 && has30 && sameDateMins.every((m) => m % 30 === 0)) {
+        step = 30;
+      }
+    }
+    endMin = lastMeta.minute + step;
+  }
+
   const confirmed: ConfirmedWindow = {
     dateStart: firstMeta.dateStr,
     dateEnd: lastMeta.dateStr,
     startMin: firstMeta.minute,
-    endMin: lastMeta.minute !== null ? lastMeta.minute + 30 : null,
+    endMin,
     keys: sortedKeys,
     freeCount: responded.length - busyNames.length,
     respondedCount: responded.length,
@@ -1027,6 +1240,7 @@ export async function addParticipant(
   const participantId = nanoid(10);
   const participantToken = generateToken();
   const now = Date.now();
+  const initialStatus: ParticipantStatus = rawEvent.status === 'confirmed' ? 'responded' : 'pending';
 
   try {
     await repo.insertParticipant({
@@ -1034,7 +1248,7 @@ export async function addParticipant(
       event_id: eventId,
       name,
       color,
-      status: 'pending',
+      status: initialStatus,
       required_by_host: 0,
       pin_hash: pinTrimmed ? sha256(pinTrimmed) : null,
       edit_tokens_json: JSON.stringify([sha256(participantToken)]),
@@ -1053,25 +1267,14 @@ export async function addParticipant(
   if (session && input.applySavedRoutines) {
     const savedRoutines = await repo.getUserRoutines(session.userId);
     if (savedRoutines.length > 0) {
-      const ruleRows: RuleRow[] = savedRoutines.map((r, idx) => ({
-        id: nanoid(10),
-        participant_id: participantId,
-        label: r.label,
-        days_json: r.days_json,
-        start_min: r.start_min,
-        end_min: r.end_min,
-        is_public_label: r.is_public_label,
-        enabled: r.enabled,
-        exceptions_json: '[]',
-        created_at: now + idx,
-      }));
+      const ruleRows = copyUserRoutinesToRuleRows(participantId, savedRoutines, now);
       await repo.updateParticipantAndRules(
         eventId,
         participantId,
         {
           name,
           color,
-          status: 'pending',
+          status: initialStatus,
           required_by_host: 0,
           manual_busy_json: '[]',
         },
@@ -1081,6 +1284,9 @@ export async function addParticipant(
     }
   }
 
+  if (rawEvent.status === 'confirmed') {
+    await recomputeConfirmedWindowCounts(repo, rawEvent);
+  }
   await repo.notifyEventUpdated(eventId);
   const viewerAuth: ViewerAuth = session ? { session } : { participantToken };
   return {
@@ -1177,10 +1383,12 @@ export async function updateParticipant(
     patch.status !== undefined ? (patch.status === 'responded' ? 'responded' : 'pending') : pRow.status;
   const nextRequired =
     patch.requiredByHost !== undefined ? (patch.requiredByHost ? 1 : 0) : pRow.required_by_host;
-  const nextManualBusy =
+  const nextManualBusyArr =
     patch.manualBusy !== undefined
-      ? JSON.stringify([...new Set(patch.manualBusy.filter((k) => typeof k === 'string'))])
-      : pRow.manual_busy_json;
+      ? [...new Set(patch.manualBusy.filter((k) => typeof k === 'string'))]
+      : null;
+  const nextManualBusy =
+    nextManualBusyArr !== null ? JSON.stringify(nextManualBusyArr) : pRow.manual_busy_json;
 
   let newRuleRows: RuleRow[] | undefined = undefined;
   if (patch.recurringRules !== undefined) {
@@ -1222,6 +1430,10 @@ export async function updateParticipant(
     Date.now()
   );
 
+  if (nextManualBusyArr !== null && pRow.discord_user_id) {
+    await syncManualBusyToAccount(repo, eventId, rawEvent.mode, pRow.discord_user_id, nextManualBusyArr);
+  }
+
   if (isSelfMutation) {
     const existingTokens = parseTokenHashes(pRow.edit_tokens_json);
     if (existingTokens.length === 1 && existingTokens[0] === DISCORD_SYNC_TOKEN_MARKER) {
@@ -1229,6 +1441,9 @@ export async function updateParticipant(
     }
   }
 
+  if (rawEvent.status === 'confirmed') {
+    await recomputeConfirmedWindowCounts(repo, rawEvent);
+  }
   await repo.notifyEventUpdated(eventId);
   return (await getSanitizedEvent(eventId, auth))!;
 }
@@ -1242,14 +1457,32 @@ export async function removeParticipant(
   const repo = await getRepo();
   const rawEvent = await repo.getEventById(eventId);
   if (!rawEvent) throw new ServiceError(404, 'EVENT_NOT_FOUND');
-  if (!isAuthorizedHost(rawEvent, viewerAuth)) {
+
+  const pRow = await repo.getParticipantById(eventId, participantId);
+  if (!pRow) throw new ServiceError(404, 'PARTICIPANT_NOT_FOUND');
+
+  const isHostViewer = isAuthorizedHost(rawEvent, viewerAuth);
+  const isOwnerByDiscord = Boolean(
+    viewerAuth.session && pRow.discord_user_id !== null && pRow.discord_user_id === viewerAuth.session.userId
+  );
+  const isOwnerByLegacyToken =
+    pRow.discord_user_id === null && verifyParticipantToken(pRow.edit_tokens_json, viewerAuth.participantToken);
+  const isSelf = isOwnerByDiscord || isOwnerByLegacyToken;
+
+  if (!isHostViewer && !isSelf) {
     throw new ServiceError(403, 'FORBIDDEN_HOST');
   }
   if (participantId === rawEvent.host_participant_id) {
     throw new ServiceError(400, 'CANNOT_REMOVE_HOST');
   }
 
+  if (pRow.discord_user_id) {
+    await syncManualBusyToAccount(repo, eventId, rawEvent.mode, pRow.discord_user_id, []);
+  }
   await repo.deleteParticipant(eventId, participantId, Date.now());
+  if (rawEvent.status === 'confirmed') {
+    await recomputeConfirmedWindowCounts(repo, rawEvent);
+  }
   await repo.notifyEventUpdated(eventId);
   return (await getSanitizedEvent(eventId, viewerAuth))!;
 }
@@ -1271,6 +1504,20 @@ export async function deleteEvent(
       await deleteScheduledEvent(rawEvent.discord_guild_id, rawEvent.discord_scheduled_event_id);
     } catch (err) {
       console.warn('Best-effort Discord scheduled event deletion failed:', err);
+    }
+  }
+
+  const participants = await repo.getParticipantsByEventId(eventId);
+  const discordUserIds = [
+    ...new Set(participants.map((p) => p.discord_user_id).filter((uid): uid is string => Boolean(uid))),
+  ];
+  if (discordUserIds.length > 0) {
+    const blocks = await repo.getUserBusyBlocksByUserIds(discordUserIds);
+    const prefix = `${EVSYNC_PREFIX}${eventId}:`;
+    for (const b of blocks) {
+      if (b.id.startsWith(prefix)) {
+        await repo.deleteUserBusyBlock(b.user_id, b.id);
+      }
     }
   }
 
@@ -1425,13 +1672,25 @@ export async function syncDiscordInterestedUsers(
     }
 
     const existing = byDiscordId.get(u.id);
+    const [savedRoutines, savedBusyBlocks] = await Promise.all([
+      repo.getUserRoutines(u.id),
+      repo.getUserBusyBlocks(u.id),
+    ]);
+    const hasPersonalBusy =
+      savedRoutines.some((r) => r.enabled === 1) ||
+      savedBusyBlocks.some(
+        (b) => b.date_end >= rawEvent.search_start && b.date_start <= rawEvent.search_end
+      );
+
     if (!existing) {
+      const participantId = nanoid(10);
       const color = userRow.default_color || PRESET_COLORS[count % PRESET_COLORS.length];
       const nextStatus: ParticipantStatus =
-        rawEvent.status === 'confirmed' ? 'responded' : 'pending';
+        rawEvent.status === 'confirmed' || hasPersonalBusy ? 'responded' : 'pending';
+      const ruleRows = copyUserRoutinesToRuleRows(participantId, savedRoutines, Date.now());
       try {
         await repo.insertParticipant({
-          id: nanoid(10),
+          id: participantId,
           event_id: eventId,
           name: displayName,
           color,
@@ -1444,26 +1703,81 @@ export async function syncDiscordInterestedUsers(
           avatar_url: u.avatarUrl,
           created_at: Date.now(),
         });
+        if (ruleRows.length > 0) {
+          await repo.updateParticipantAndRules(
+            eventId,
+            participantId,
+            {
+              name: displayName,
+              color,
+              status: nextStatus,
+              required_by_host: 0,
+              manual_busy_json: '[]',
+            },
+            ruleRows,
+            Date.now()
+          );
+        }
         added += 1;
         count += 1;
       } catch (err) {
         if (!isUniqueConstraintError(err)) throw err;
       }
-    } else if (rawEvent.status === 'confirmed' && existing.status === 'pending') {
-      await repo.updateParticipantAndRules(
-        eventId,
-        existing.id,
-        {
-          name: existing.name,
-          color: existing.color,
-          status: 'responded',
-          required_by_host: existing.required_by_host,
-          manual_busy_json: existing.manual_busy_json,
-        },
-        undefined,
-        Date.now()
-      );
-      upgraded += 1;
+    } else {
+      const tokens = parseTokenHashes(existing.edit_tokens_json);
+      const isSyncOnly = tokens.length === 1 && tokens[0] === DISCORD_SYNC_TOKEN_MARKER;
+      if (isSyncOnly) {
+        const existingRules = await repo.getRulesByParticipantIds([existing.id]);
+        const normalizeRuleSig = (r: {
+          label: string;
+          days_json: string;
+          start_min: number;
+          end_min: number;
+          is_public_label: number;
+          enabled: number;
+          exceptions_json?: string;
+        }) =>
+          `${r.label}|${r.days_json}|${r.start_min}|${r.end_min}|${r.is_public_label}|${r.enabled}|${
+            r.exceptions_json ?? '[]'
+          }`;
+        const existingSig = existingRules.map(normalizeRuleSig).join(';;');
+        const savedSig = savedRoutines.map(normalizeRuleSig).join(';;');
+        const targetStatus: ParticipantStatus =
+          rawEvent.status === 'confirmed' || hasPersonalBusy ? 'responded' : existing.status;
+
+        if (existingSig !== savedSig || targetStatus !== existing.status) {
+          const ruleRows = copyUserRoutinesToRuleRows(existing.id, savedRoutines, Date.now());
+          await repo.updateParticipantAndRules(
+            eventId,
+            existing.id,
+            {
+              name: existing.name,
+              color: existing.color,
+              status: targetStatus,
+              required_by_host: existing.required_by_host,
+              manual_busy_json: existing.manual_busy_json,
+            },
+            ruleRows,
+            Date.now()
+          );
+          upgraded += 1;
+        }
+      } else if (rawEvent.status === 'confirmed' && existing.status === 'pending') {
+        await repo.updateParticipantAndRules(
+          eventId,
+          existing.id,
+          {
+            name: existing.name,
+            color: existing.color,
+            status: 'responded',
+            required_by_host: existing.required_by_host,
+            manual_busy_json: existing.manual_busy_json,
+          },
+          undefined,
+          Date.now()
+        );
+        upgraded += 1;
+      }
     }
   }
 
@@ -1496,4 +1810,180 @@ export async function syncDiscordInterestedUsers(
     upgraded,
     interestedCount: interestedUsers.length,
   };
+}
+
+export async function getAllUserBusyBlocksIncludingEvents(
+  userId: string,
+  viewerGuildIds: string[]
+): Promise<UserBusyBlockDTO[]> {
+  const repo = await getRepo();
+  const manualRows = await repo.getUserBusyBlocks(userId);
+  const manualBlocksMap = new Map<string, UserBusyBlockRow[]>([[userId, manualRows]]);
+  const confirmedMap = await getConfirmedEventBusyBlocksByUser({
+    repo,
+    userIds: [userId],
+    viewerUserId: userId,
+    viewerGuildIds,
+    manualBusyBlocksByUser: manualBlocksMap,
+  });
+
+  const manualDtos: UserBusyBlockDTO[] = manualRows.map((row) => ({
+    ...toUserBusyBlockDTO(row),
+    source: 'manual' as const,
+  }));
+  const confirmedDtos = confirmedMap.get(userId) || [];
+
+  return [...manualDtos, ...confirmedDtos].sort((a, b) => {
+    if (a.dateStart !== b.dateStart) return a.dateStart.localeCompare(b.dateStart);
+    const aMin = a.startMin ?? -1;
+    const bMin = b.startMin ?? -1;
+    if (aMin !== bMin) return aMin - bMin;
+    return a.createdAt - b.createdAt;
+  });
+}
+
+export async function removeSyncedEventBusyBlock(userId: string, blockId: string): Promise<void> {
+  const repo = await getRepo();
+  const blocks = await repo.getUserBusyBlocks(userId);
+  const target = blocks.find((b) => b.id === blockId);
+
+  await repo.deleteUserBusyBlock(userId, blockId);
+
+  if (target && blockId.startsWith(EVSYNC_PREFIX)) {
+    const eventId = blockId.slice(EVSYNC_PREFIX.length).split(':')[0];
+    if (!eventId) return;
+    const rawEvent = await repo.getEventById(eventId);
+    if (!rawEvent) return;
+    const pRow = await repo.getParticipantByDiscordUser(eventId, userId);
+    if (!pRow) return;
+
+    const targetDto = toUserBusyBlockDTO(target);
+    const manualBusy = safeParseJson<string[]>(pRow.manual_busy_json, []);
+    const filtered = manualBusy.filter((k) => {
+      const { dateStr, minute } = parseCellKey(rawEvent.mode, k);
+      return !busyBlockCoversCell(rawEvent.mode, targetDto, dateStr, minute);
+    });
+
+    if (filtered.length !== manualBusy.length) {
+      await repo.updateParticipantAndRules(
+        eventId,
+        pRow.id,
+        {
+          name: pRow.name,
+          color: pRow.color,
+          status: pRow.status,
+          required_by_host: pRow.required_by_host,
+          manual_busy_json: JSON.stringify(filtered),
+        },
+        undefined,
+        Date.now()
+      );
+      if (rawEvent.status === 'confirmed') {
+        await recomputeConfirmedWindowCounts(repo, rawEvent);
+      }
+      await repo.notifyEventUpdated(eventId);
+    }
+  }
+}
+
+export async function markUserDayFree(
+  userId: string,
+  dateStr: string
+): Promise<{ clearedBlocksCount: number; exemptedRoutinesCount: number }> {
+  const repo = await getRepo();
+  const blocks = await repo.getUserBusyBlocks(userId);
+  const overlapping = blocks.filter((b) => dateStr >= b.date_start && dateStr <= b.date_end);
+  let clearedBlocksCount = 0;
+
+  for (const b of overlapping) {
+    clearedBlocksCount += 1;
+    if (b.id.startsWith(EVSYNC_PREFIX)) {
+      if (b.date_start === b.date_end) {
+        await removeSyncedEventBusyBlock(userId, b.id);
+      } else {
+        const eventId = b.id.slice(EVSYNC_PREFIX.length).split(':')[0];
+        const rawEvent = eventId ? await repo.getEventById(eventId) : undefined;
+        const pRow = eventId ? await repo.getParticipantByDiscordUser(eventId, userId) : undefined;
+        if (rawEvent && pRow) {
+          const manualBusy = safeParseJson<string[]>(pRow.manual_busy_json, []);
+          const filtered = manualBusy.filter((k) => parseCellKey(rawEvent.mode, k).dateStr !== dateStr);
+          await repo.updateParticipantAndRules(
+            eventId,
+            pRow.id,
+            {
+              name: pRow.name,
+              color: pRow.color,
+              status: pRow.status,
+              required_by_host: pRow.required_by_host,
+              manual_busy_json: JSON.stringify(filtered),
+            },
+            undefined,
+            Date.now()
+          );
+          await syncManualBusyToAccount(repo, eventId, rawEvent.mode, userId, filtered);
+          if (rawEvent.status === 'confirmed') {
+            await recomputeConfirmedWindowCounts(repo, rawEvent);
+          }
+          await repo.notifyEventUpdated(eventId);
+        } else {
+          await repo.deleteUserBusyBlock(userId, b.id);
+        }
+      }
+    } else {
+      await repo.deleteUserBusyBlock(userId, b.id);
+      if (b.date_start < dateStr) {
+        await repo.insertUserBusyBlock({
+          id: nanoid(10),
+          user_id: userId,
+          date_start: b.date_start,
+          date_end: addDays(dateStr, -1),
+          start_min: b.start_min,
+          end_min: b.end_min,
+          label: b.label,
+          is_public_label: b.is_public_label,
+          created_at: b.created_at,
+        });
+      }
+      if (b.date_end > dateStr) {
+        await repo.insertUserBusyBlock({
+          id: nanoid(10),
+          user_id: userId,
+          date_start: addDays(dateStr, 1),
+          date_end: b.date_end,
+          start_min: b.start_min,
+          end_min: b.end_min,
+          label: b.label,
+          is_public_label: b.is_public_label,
+          created_at: b.created_at + 1,
+        });
+      }
+    }
+  }
+
+  const routines = await repo.getUserRoutines(userId);
+  const wd = getWeekdayMon0(dateStr);
+  let routinesChanged = false;
+  let exemptedRoutinesCount = 0;
+
+  const updatedRoutines: UserRoutineRow[] = routines.map((r) => {
+    const days = safeParseJson<number[]>(r.days_json, []);
+    if (r.enabled === 1 && days.includes(wd)) {
+      const exceptions = safeParseJson<string[]>(r.exceptions_json, []);
+      if (!exceptions.includes(dateStr)) {
+        routinesChanged = true;
+        exemptedRoutinesCount += 1;
+        return {
+          ...r,
+          exceptions_json: JSON.stringify([...exceptions, dateStr].sort()),
+        };
+      }
+    }
+    return r;
+  });
+
+  if (routinesChanged) {
+    await repo.replaceUserRoutines(userId, updatedRoutines);
+  }
+
+  return { clearedBlocksCount, exemptedRoutinesCount };
 }

@@ -1,6 +1,7 @@
 'use client';
 
-import { CalendarOff, CheckCircle2, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
+import { CalendarOff, CheckCircle2, ExternalLink, Eye, EyeOff, Plus, Trash2 } from 'lucide-react';
+import Link from 'next/link';
 import { useCallback, useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
@@ -12,7 +13,7 @@ import type { UserBusyBlockDTO } from '@/lib/types';
 const INPUT_CLASS =
   'min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-700 focus:outline-none dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500';
 
-const TIME_STEPS: number[] = Array.from({ length: 49 }, (_, i) => i * 30);
+const TIME_STEPS: number[] = Array.from({ length: 97 }, (_, i) => i * 15);
 
 export function AccountBusyBlocksPanel() {
   const { lang, t } = useAppPreferences();
@@ -297,6 +298,8 @@ export function AccountBusyBlocksPanel() {
                     block.startMin !== null && block.endMin !== null
                       ? `${formatMinutes(block.startMin)} – ${formatMinutes(block.endMin)}`
                       : t('allDayBusyTag');
+                  const isConfirmedEvent = block.source === 'confirmedEvent';
+                  const isSyncedFromEvent = !isConfirmedEvent && block.id.startsWith('evsync:');
                   return (
                     <Card
                       key={block.id}
@@ -309,16 +312,22 @@ export function AccountBusyBlocksPanel() {
                             {dateLabel}
                           </span>
                           <Badge tone="neutral">{timeLabel}</Badge>
-                          <Badge tone={block.isPublicLabel ? 'success' : 'warning'}>
-                            {block.isPublicLabel ? (
-                              <Eye className="h-3 w-3" aria-hidden="true" />
-                            ) : (
-                              <EyeOff className="h-3 w-3" aria-hidden="true" />
-                            )}
-                            <span>
-                              {block.isPublicLabel ? t('publicTag') : t('privateTag')}
-                            </span>
-                          </Badge>
+                          {isConfirmedEvent ? (
+                            <Badge tone="brand">{t('confirmedEventBadge')}</Badge>
+                          ) : isSyncedFromEvent ? (
+                            <Badge tone="neutral">{t('syncedFromEventBadge')}</Badge>
+                          ) : (
+                            <Badge tone={block.isPublicLabel ? 'success' : 'warning'}>
+                              {block.isPublicLabel ? (
+                                <Eye className="h-3 w-3" aria-hidden="true" />
+                              ) : (
+                                <EyeOff className="h-3 w-3" aria-hidden="true" />
+                              )}
+                              <span>
+                                {block.isPublicLabel ? t('publicTag') : t('privateTag')}
+                              </span>
+                            </Badge>
+                          )}
                         </div>
                         {block.label ? (
                           <p className="truncate text-xs text-slate-600 dark:text-slate-400">
@@ -327,17 +336,27 @@ export function AccountBusyBlocksPanel() {
                         ) : null}
                       </div>
 
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        busy={deletingId === block.id}
-                        onClick={() => handleDelete(block.id)}
-                        aria-label={t('deleteBtn')}
-                        className="shrink-0 text-slate-500 hover:bg-red-50 hover:text-red-600 dark:text-slate-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
-                        <span className="hidden sm:inline">{t('deleteBtn')}</span>
-                      </Button>
+                      {isConfirmedEvent && block.eventId ? (
+                        <Link
+                          href={`/e/${block.eventId}`}
+                          className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-lg border border-brand-600/40 bg-brand-50 px-2.5 py-1 text-xs font-semibold text-brand-800 hover:bg-brand-100 dark:border-teal-600/50 dark:bg-teal-950/60 dark:text-teal-200 dark:hover:bg-teal-950 transition-colors"
+                        >
+                          <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span>{t('viewEventLink')}</span>
+                        </Link>
+                      ) : (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          busy={deletingId === block.id}
+                          onClick={() => handleDelete(block.id)}
+                          aria-label={t('deleteBtn')}
+                          className="shrink-0 text-slate-500 hover:bg-red-50 hover:text-red-600 dark:text-slate-400 dark:hover:bg-red-950/40 dark:hover:text-red-400"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                          <span className="hidden sm:inline">{t('deleteBtn')}</span>
+                        </Button>
+                      )}
                     </Card>
                   );
                 })}

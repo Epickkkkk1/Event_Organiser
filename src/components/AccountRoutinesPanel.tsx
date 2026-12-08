@@ -15,6 +15,7 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
+import { DatePicker } from '@/components/DatePicker';
 import {
   Alert,
   Badge,
@@ -24,7 +25,7 @@ import {
   Skeleton,
   cx,
 } from '@/components/ui';
-import { formatMinutes, getDayNames } from '@/lib/dates';
+import { formatDateWithDay, formatMinutes, getDayNames, getTodayDateStr } from '@/lib/dates';
 import type { UserRoutineDTO } from '@/lib/types';
 
 const INPUT_CLASS =
@@ -33,7 +34,7 @@ const INPUT_CLASS =
 const LABEL_CLASS =
   'block text-xs font-semibold text-slate-700 dark:text-slate-300';
 
-const TIME_STEPS: number[] = Array.from({ length: 49 }, (_, i) => i * 30);
+const TIME_STEPS: number[] = Array.from({ length: 97 }, (_, i) => i * 15);
 
 interface RoutineDraft {
   label: string;
@@ -42,6 +43,7 @@ interface RoutineDraft {
   endMin: number;
   isPublicLabel: boolean;
   enabled: boolean;
+  exceptions: string[];
 }
 
 const DEFAULT_DRAFT: RoutineDraft = {
@@ -51,6 +53,7 @@ const DEFAULT_DRAFT: RoutineDraft = {
   endMin: 1080,
   isPublicLabel: true,
   enabled: true,
+  exceptions: [],
 };
 
 type SyncStatus = 'idle' | 'saving' | 'saved' | 'error';
@@ -69,6 +72,8 @@ export function AccountRoutinesPanel() {
   const [editingIndex, setEditingIndex] = useState<number | null>(null);
   const [editDraft, setEditDraft] = useState<RoutineDraft>(DEFAULT_DRAFT);
   const [editError, setEditError] = useState('');
+  const [exceptionDateDrafts, setExceptionDateDrafts] = useState<Record<string, string>>({});
+  const today = getTodayDateStr();
 
   const fetchRoutines = useCallback(async () => {
     if (!user) {
@@ -121,6 +126,7 @@ export function AccountRoutinesPanel() {
             endMin: r.endMin,
             isPublicLabel: r.isPublicLabel,
             enabled: r.enabled,
+            exceptions: r.exceptions || [],
           })),
         }),
       });
@@ -177,6 +183,7 @@ export function AccountRoutinesPanel() {
       endMin: newDraft.endMin,
       isPublicLabel: newDraft.isPublicLabel,
       enabled: true,
+      exceptions: [],
       createdAt: Date.now(),
     };
     const ok = await commitRoutines([...routines, created]);
@@ -196,6 +203,7 @@ export function AccountRoutinesPanel() {
       endMin: r.endMin,
       isPublicLabel: r.isPublicLabel,
       enabled: r.enabled,
+      exceptions: [...(r.exceptions || [])],
     });
   };
 
@@ -215,6 +223,7 @@ export function AccountRoutinesPanel() {
             endMin: editDraft.endMin,
             isPublicLabel: editDraft.isPublicLabel,
             enabled: editDraft.enabled,
+            exceptions: [...editDraft.exceptions],
           }
         : item
     );
@@ -235,6 +244,30 @@ export function AccountRoutinesPanel() {
   const handleTogglePublic = (idx: number) => {
     const next = routines.map((item, i) =>
       i === idx ? { ...item, isPublicLabel: !item.isPublicLabel } : item
+    );
+    commitRoutines(next);
+  };
+
+  const handleAddExceptionDate = (idx: number, routineId: string) => {
+    const dateStr = exceptionDateDrafts[routineId] || today;
+    if (!dateStr) return;
+    const target = routines[idx];
+    const current = target.exceptions || [];
+    if (current.includes(dateStr)) return;
+    const next = routines.map((item, i) =>
+      i === idx
+        ? { ...item, exceptions: [...current, dateStr].sort() }
+        : item
+    );
+    commitRoutines(next);
+  };
+
+  const handleRemoveExceptionDate = (idx: number, dateStr: string) => {
+    const target = routines[idx];
+    const next = routines.map((item, i) =>
+      i === idx
+        ? { ...item, exceptions: (target.exceptions || []).filter((d) => d !== dateStr) }
+        : item
     );
     commitRoutines(next);
   };
@@ -511,6 +544,70 @@ export function AccountRoutinesPanel() {
                             </label>
                           </div>
 
+                          <div className="pt-2 border-t border-slate-200/80 dark:border-[#242e3d] space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                              <span className="font-medium text-slate-600 dark:text-slate-400">
+                                {t('routineExceptionsTitle')}:
+                              </span>
+                              {editDraft.exceptions.length === 0 ? (
+                                <span className="text-slate-400 dark:text-slate-500">
+                                  {t('noRoutineExceptions')}
+                                </span>
+                              ) : (
+                                editDraft.exceptions.map((exDate) => (
+                                  <button
+                                    key={exDate}
+                                    type="button"
+                                    onClick={() =>
+                                      setEditDraft({
+                                        ...editDraft,
+                                        exceptions: editDraft.exceptions.filter((d) => d !== exDate),
+                                      })
+                                    }
+                                    title={t('deleteBtn')}
+                                    className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950/80 transition-colors cursor-pointer"
+                                  >
+                                    <span>{formatDateWithDay(exDate, lang)}</span>
+                                    <X className="h-3 w-3" aria-hidden="true" />
+                                  </button>
+                                ))
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2">
+                              <div className="w-40">
+                                <DatePicker
+                                  value={exceptionDateDrafts[routine.id] || today}
+                                  onChange={(val) =>
+                                    setExceptionDateDrafts((prev) => ({
+                                      ...prev,
+                                      [routine.id]: val,
+                                    }))
+                                  }
+                                  lang={lang}
+                                  compact
+                                  ariaLabel={t('routineExceptionsTitle')}
+                                />
+                              </div>
+                              <Button
+                                type="button"
+                                variant="secondary"
+                                size="sm"
+                                onClick={() => {
+                                  const d = exceptionDateDrafts[routine.id] || today;
+                                  if (!d || editDraft.exceptions.includes(d)) return;
+                                  setEditDraft({
+                                    ...editDraft,
+                                    exceptions: [...editDraft.exceptions, d].sort(),
+                                  });
+                                }}
+                                className="!min-h-[30px]"
+                              >
+                                <Plus className="h-3 w-3" aria-hidden="true" />
+                                <span>{t('addExceptionDateBtn')}</span>
+                              </Button>
+                            </div>
+                          </div>
+
                           {editError ? <Alert kind="error">{editError}</Alert> : null}
 
                           <div className="flex items-center justify-end gap-2">
@@ -605,6 +702,58 @@ export function AccountRoutinesPanel() {
                                       {dayNames[d]}
                                     </Badge>
                                   ))}
+                                </div>
+                              </div>
+
+                              <div className="pt-2 border-t border-slate-200/80 dark:border-[#242e3d] space-y-1.5">
+                                <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                                  <span className="font-medium text-slate-600 dark:text-slate-400">
+                                    {t('routineExceptionsTitle')}:
+                                  </span>
+                                  {(routine.exceptions || []).length === 0 ? (
+                                    <span className="text-slate-400 dark:text-slate-500">
+                                      {t('noRoutineExceptions')}
+                                    </span>
+                                  ) : (
+                                    (routine.exceptions || []).map((exDate) => (
+                                      <button
+                                        key={exDate}
+                                        type="button"
+                                        onClick={() => handleRemoveExceptionDate(idx, exDate)}
+                                        title={t('deleteBtn')}
+                                        className="inline-flex items-center gap-1 rounded-md border border-emerald-300 bg-emerald-50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 dark:hover:bg-emerald-950/80 transition-colors cursor-pointer"
+                                      >
+                                        <span>{formatDateWithDay(exDate, lang)}</span>
+                                        <X className="h-3 w-3" aria-hidden="true" />
+                                      </button>
+                                    ))
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-2">
+                                  <div className="w-40">
+                                    <DatePicker
+                                      value={exceptionDateDrafts[routine.id] || today}
+                                      onChange={(val) =>
+                                        setExceptionDateDrafts((prev) => ({
+                                          ...prev,
+                                          [routine.id]: val,
+                                        }))
+                                      }
+                                      lang={lang}
+                                      compact
+                                      ariaLabel={t('routineExceptionsTitle')}
+                                    />
+                                  </div>
+                                  <Button
+                                    type="button"
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => handleAddExceptionDate(idx, routine.id)}
+                                    className="!min-h-[30px]"
+                                  >
+                                    <Plus className="h-3 w-3" aria-hidden="true" />
+                                    <span>{t('addExceptionDateBtn')}</span>
+                                  </Button>
                                 </div>
                               </div>
                             </div>

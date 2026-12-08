@@ -62,7 +62,7 @@ export function ConsensusStrip({
     const c = event.confirmed;
     const timeStr =
       event.mode === 'timeSlot' && c.startMin !== null && c.endMin !== null
-        ? ` · ${formatMinutes(c.startMin)}–${formatMinutes(c.endMin)}`
+        ? ` · ${formatMinutes(c.startMin)}–${formatMinutes(c.endMin)} HKT`
         : ` · ${t('allDay')}`;
 
     return (

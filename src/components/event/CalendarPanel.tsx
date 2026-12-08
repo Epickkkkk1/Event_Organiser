@@ -6,6 +6,7 @@ import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { Alert, Badge, Card, cx } from '@/components/ui';
 import { getParticipantCellInfo, getUnitBusyDetails } from '@/lib/consensus';
 import {
+  SLOT_STEP_MIN,
   addDays,
   formatDateWithDay,
   formatMinutes,
@@ -142,7 +143,7 @@ export function CalendarPanel({
     const headerText =
       event.mode === 'dateOnly'
         ? formatDateWithDay(dateStr, lang)
-        : `${formatDateWithDay(dateStr, lang)} · ${formatMinutes(minute ?? 0)}–${formatMinutes((minute ?? 0) + 30)}`;
+        : `${formatDateWithDay(dateStr, lang)} · ${formatMinutes(minute ?? 0)}–${formatMinutes((minute ?? 0) + SLOT_STEP_MIN)}`;
     const freeText = details.freeList.length > 0 ? details.freeList.map((p) => p.name).join(', ') : t('tooltipNone');
 
     return { headerText, details, freeText };
@@ -329,7 +330,7 @@ export function CalendarPanel({
   const renderTimeSlotGrid = () => {
     const dates = getDateRangeArray(event.searchStart, event.searchEnd);
     const slotMinutes: number[] = [];
-    for (let m = event.dayStartMin; m < event.dayEndMin; m += 30) slotMinutes.push(m);
+    for (let m = event.dayStartMin; m < event.dayEndMin; m += SLOT_STEP_MIN) slotMinutes.push(m);
     const dayNames = getDayNames(lang);
 
     const colTemplate = `54px repeat(${dates.length}, minmax(68px, 1fr))`;
@@ -367,12 +368,13 @@ export function CalendarPanel({
           <div>
             {slotMinutes.map((minute) => {
               const isHour = minute % 60 === 0;
+              const isHalfHour = minute % 30 === 0 && !isHour;
               const timeLabel = isHour ? formatMinutes(minute) : '';
               return (
                 <div key={minute} className="grid" style={{ gridTemplateColumns: colTemplate }}>
                   <div
                     className={cx(
-                      'sticky left-0 z-10 bg-white dark:bg-[#161d27] pr-1.5 text-right text-xs h-6 flex items-start justify-end -mt-1.5 pt-0.5 border-t',
+                      'sticky left-0 z-10 bg-white dark:bg-[#161d27] pr-1.5 text-right text-[11px] h-4 flex items-start justify-end -mt-1.5 pt-0.5 border-t',
                       isHour
                         ? 'border-slate-300 dark:border-[#2c384a] font-medium text-slate-700 dark:text-slate-200'
                         : 'border-transparent text-slate-500 dark:text-slate-400'
@@ -436,8 +438,12 @@ export function CalendarPanel({
                         onMouseMove={(e) => handleCellMouseMove(e, key)}
                         onTouchStart={(e) => handleCellTouchStart(e, key)}
                         className={cx(
-                          'h-6 border-l border-t border-l-slate-200 dark:border-l-[#242e3d] relative cursor-crosshair hover:ring-1 hover:ring-inset hover:ring-brand-700/60 dark:hover:ring-teal-400/60',
-                          isHour ? 'border-t-slate-300 dark:border-t-[#2c384a]' : 'border-t-slate-200/70 dark:border-t-[#242e3d]',
+                          'h-4 border-l border-t border-l-slate-200 dark:border-l-[#242e3d] relative cursor-crosshair hover:ring-1 hover:ring-inset hover:ring-brand-700/60 dark:hover:ring-teal-400/60',
+                          isHour
+                            ? 'border-t-slate-300 dark:border-t-[#2c384a]'
+                            : isHalfHour
+                            ? 'border-t-slate-200 dark:border-t-[#242e3d]'
+                            : 'border-t-slate-100 dark:border-t-[#1d2634]',
                           ownCls
                         )}
                         style={{ backgroundColor: cellBg, boxShadow: boxShadow || undefined }}

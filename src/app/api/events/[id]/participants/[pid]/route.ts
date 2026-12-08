@@ -32,8 +32,8 @@ export async function DELETE(
   try {
     const { id, pid } = await context.params;
     const session = requireSessionFromRequest(req);
-    const { hostToken } = readAuthContext(req);
-    const updated = await removeParticipant(id, { session, hostToken }, pid);
+    const { hostToken, participantToken } = readAuthContext(req);
+    const updated = await removeParticipant(id, { session, hostToken, participantToken }, pid);
     return NextResponse.json(updated);
   } catch (err) {
     return handleRouteError(err);

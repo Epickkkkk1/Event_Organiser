@@ -127,6 +127,7 @@ export interface SavedRoutine {
   endMin: number;
   isPublicLabel: boolean;
   enabled: boolean;
+  exceptions?: string[];
 }
 
 export interface RecentEvent {
@@ -165,6 +166,7 @@ export interface UserRoutineDTO {
   endMin: number;
   isPublicLabel: boolean;
   enabled: boolean;
+  exceptions: string[];
   createdAt: number;
 }
 

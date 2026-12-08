@@ -108,7 +108,31 @@ export function EditEventModal({
   const availableTextChannels = selectedBotGuild?.textChannels || [];
 
   const maxDays = Math.max(1, diffDays(searchStart, searchEnd) + 1);
-  const maxSlots = Math.max(1, Math.floor((dayEndMin - dayStartMin) / 30));
+  const maxHalfHours = Math.floor((dayEndMin - dayStartMin) / 30);
+
+  const handleDayStartChange = (nextStart: number) => {
+    setDayStartMin(nextStart);
+    const nextEnd = dayEndMin <= nextStart ? Math.min(1440, nextStart + 60) : dayEndMin;
+    if (nextEnd !== dayEndMin) setDayEndMin(nextEnd);
+    const nextMaxHalfHours = Math.floor((nextEnd - nextStart) / 30);
+    if (nextMaxHalfHours < 1) {
+      setDurationMode('flexible');
+    } else if (durationValue > nextMaxHalfHours) {
+      setDurationValue(nextMaxHalfHours);
+    }
+  };
+
+  const handleDayEndChange = (nextEnd: number) => {
+    setDayEndMin(nextEnd);
+    if (nextEnd > dayStartMin) {
+      const nextMaxHalfHours = Math.floor((nextEnd - dayStartMin) / 30);
+      if (nextMaxHalfHours < 1) {
+        setDurationMode('flexible');
+      } else if (durationValue > nextMaxHalfHours) {
+        setDurationValue(nextMaxHalfHours);
+      }
+    }
+  };
 
   const handleSearchStartChange = (val: string) => {
     setSearchStart(val);
@@ -129,9 +153,9 @@ export function EditEventModal({
     }
   };
 
-  const timeOptions = (start: number, end: number) => {
+  const timeOptions = (start: number, end: number, step = 15) => {
     const out: number[] = [];
-    for (let m = start; m <= end; m += 30) out.push(m);
+    for (let m = start; m <= end; m += step) out.push(m);
     return out;
   };
 
@@ -265,13 +289,15 @@ export function EditEventModal({
           {event.mode === 'timeSlot' && (
             <div className="grid grid-cols-2 gap-2.5">
               <label className="block space-y-1.5">
-                <span className="font-medium text-slate-800 dark:text-slate-200">{t('dailyStartLabel')}</span>
+                <span className="font-medium text-slate-800 dark:text-slate-200">
+                  {t('dailyStartLabel')} (HKT)
+                </span>
                 <select
                   value={dayStartMin}
-                  onChange={(e) => setDayStartMin(Number(e.target.value))}
+                  onChange={(e) => handleDayStartChange(Number(e.target.value))}
                   className={INPUT_CLASS}
                 >
-                  {timeOptions(420, 1200).map((m) => (
+                  {timeOptions(0, 1425, 15).map((m) => (
                     <option key={m} value={m}>
                       {formatMinutes(m)}
                     </option>
@@ -279,13 +305,15 @@ export function EditEventModal({
                 </select>
               </label>
               <label className="block space-y-1.5">
-                <span className="font-medium text-slate-800 dark:text-slate-200">{t('dailyEndLabel')}</span>
+                <span className="font-medium text-slate-800 dark:text-slate-200">
+                  {t('dailyEndLabel')} (HKT)
+                </span>
                 <select
                   value={dayEndMin}
-                  onChange={(e) => setDayEndMin(Number(e.target.value))}
+                  onChange={(e) => handleDayEndChange(Number(e.target.value))}
                   className={INPUT_CLASS}
                 >
-                  {timeOptions(480, 1410).map((m) => (
+                  {timeOptions(15, 1440, 15).map((m) => (
                     <option key={m} value={m}>
                       {formatMinutes(m)}
                     </option>
@@ -303,7 +331,9 @@ export function EditEventModal({
                 onChange={(e) => setDurationMode(e.target.value === 'flexible' ? 'flexible' : 'fixed')}
                 className={INPUT_CLASS}
               >
-                <option value="fixed">{t('targetDurationOption')}</option>
+                <option value="fixed" disabled={event.mode === 'timeSlot' && maxHalfHours < 1}>
+                  {t('targetDurationOption')}
+                </option>
                 <option value="flexible">{t('flexibleOption')}</option>
               </select>
             </label>
@@ -328,12 +358,13 @@ export function EditEventModal({
                 />
               ) : (
                 <select
-                  value={Math.min(durationValue, maxSlots)}
+                  value={Math.min(durationValue, Math.max(1, maxHalfHours))}
+                  disabled={durationMode === 'flexible' || maxHalfHours < 1}
                   onChange={(e) => setDurationValue(Number(e.target.value))}
                   className={INPUT_CLASS}
                 >
-                  {[1, 2, 3, 4, 5, 6, 8, 10, 12]
-                    .filter((s) => s <= maxSlots)
+                  {[1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 48]
+                    .filter((s) => s <= maxHalfHours)
                     .map((slots) => (
                       <option key={slots} value={slots}>
                         {t('hoursOption', { n: (slots * 0.5).toFixed(1).replace(/\.0$/, '') })}

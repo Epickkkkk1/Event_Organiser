@@ -254,8 +254,8 @@ describe('Discord REST API v10 Client', () => {
     const timeSlotConfirmed: ConfirmedWindow = {
       dateStart: '2026-08-03',
       dateEnd: '2026-08-03',
-      startMin: 1140, // 19:00 UTC
-      endMin: 1260, // 21:00 UTC
+      startMin: 1140, // 19:00 HKT = 11:00 UTC
+      endMin: 1260, // 21:00 HKT = 13:00 UTC
       keys: ['2026-08-03|1140', '2026-08-03|1170', '2026-08-03|1200', '2026-08-03|1230'],
       freeCount: 4,
       respondedCount: 4,
@@ -277,8 +277,8 @@ describe('Discord REST API v10 Client', () => {
       privacy_level: 2,
       entity_type: 2,
       channel_id: 'vc-1',
-      scheduled_start_time: '2026-08-03T19:00:00.000Z',
-      scheduled_end_time: '2026-08-03T21:00:00.000Z',
+      scheduled_start_time: '2026-08-03T11:00:00.000Z',
+      scheduled_end_time: '2026-08-03T13:00:00.000Z',
     });
     expect(calls[1].body.entity_metadata).toBeUndefined();
   });
@@ -313,7 +313,7 @@ describe('Discord REST API v10 Client', () => {
 
     expect(res).toEqual({ id: 'msg-conf-1', channelId: 'ch-text-1' });
     const embed = (capturedBody.embeds as Array<Record<string, unknown>>)[0];
-    const startUnix = Math.floor(Date.parse('2026-08-03T19:00:00.000Z') / 1000);
+    const startUnix = Math.floor(Date.parse('2026-08-03T11:00:00.000Z') / 1000);
     expect(JSON.stringify(embed.fields)).toContain(`<t:${startUnix}:F>`);
 
     const row = (capturedBody.components as Array<Record<string, unknown>>)[0];
@@ -1022,6 +1022,148 @@ describe('Discord API Routes & Open Graph Metadata', () => {
     expect(unlinkJson.unlinked).toBe(true);
     expect(unlinkJson.event.discordScheduledEventId).toBeNull();
     expect(unlinkJson.event.discordEventUrl).toBeNull();
+  });
+
+  it('imports personal saved routines (with exclusions) and busy blocks when syncing Discord Interested users', async () => {
+    const { PUT: routinesPut } = await import('@/app/api/me/routines/route');
+    const { POST: busyBlocksPost } = await import('@/app/api/me/busy-blocks/route');
+    const { computeConsensus } = await import('@/lib/consensus');
+
+    const hostLogin = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'host' })
+    );
+    const hostCookie = extractCookiePair(hostLogin, SESSION_COOKIE_NAME)!;
+
+    const m1Login = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'member1' })
+    );
+    const m1Cookie = extractCookiePair(m1Login, SESSION_COOKIE_NAME)!;
+
+    // Member1 sets a weekday work routine (Mon-Fri 09:00-18:00) with Tue 2026-12-08 excluded (day off)
+    // and a specific busy block on Wed 2026-12-09 19:00-21:00
+    await routinesPut(
+      jsonRequest(
+        'http://localhost:3000/api/me/routines',
+        'PUT',
+        {
+          routines: [
+            {
+              label: 'Office Work',
+              days: [0, 1, 2, 3, 4],
+              startMin: 540,
+              endMin: 1080,
+              isPublicLabel: true,
+              enabled: true,
+              exceptions: ['2026-12-08'],
+            },
+          ],
+        },
+        m1Cookie
+      )
+    );
+    await busyBlocksPost(
+      jsonRequest(
+        'http://localhost:3000/api/me/busy-blocks',
+        'POST',
+        {
+          dateStart: '2026-12-09',
+          dateEnd: '2026-12-09',
+          startMin: 1140,
+          endMin: 1260,
+          label: 'Dinner',
+          isPublicLabel: true,
+        },
+        m1Cookie
+      )
+    );
+
+    process.env.DISCORD_BOT_TOKEN = 'bot-tok';
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === `${DISCORD_API_BASE}/guilds/dev-guild-1/scheduled-events/se-sync-routines?with_user_count=true`) {
+        return new Response(
+          JSON.stringify({
+            id: 'se-sync-routines',
+            guild_id: 'dev-guild-1',
+            name: 'Weekday Coffee',
+            scheduled_start_time: '2026-12-07T02:00:00.000Z',
+            status: 1,
+            entity_type: 3,
+            user_count: 1,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url.includes('/guilds/dev-guild-1/scheduled-events/se-sync-routines/users?')) {
+        return new Response(
+          JSON.stringify([
+            {
+              user: {
+                id: 'dev-member-1',
+                username: 'jamie_dev',
+                global_name: 'Jamie',
+                avatar: null,
+              },
+            },
+          ]),
+          { status: 200 }
+        );
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    // Host creates a polling event covering Mon Dec 7 - Wed Dec 9, 09:00-18:00
+    const createRes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Daytime Hangout',
+          mode: 'timeSlot',
+          searchStart: '2026-12-07',
+          searchEnd: '2026-12-09',
+          dayStartMin: 540,
+          dayEndMin: 1080,
+          durationMode: 'fixed',
+          durationValue: 4, // 2 hours
+          discordGuildId: 'dev-guild-1',
+        },
+        hostCookie
+      )
+    );
+    const { eventId } = await createRes.json();
+
+    // Link & sync Interested users -> Jamie should be added as 'responded' with their routine + exception!
+    const linkRes = await linkPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventId}/discord/link`,
+        'POST',
+        { guildId: 'dev-guild-1', scheduledEventId: 'se-sync-routines' },
+        hostCookie
+      ),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(linkRes.status).toBe(200);
+    const linkJson = await linkRes.json();
+    const jamie = linkJson.state.participants.find(
+      (p: { discordUserId: string }) => p.discordUserId === 'dev-member-1'
+    );
+    expect(jamie).toBeDefined();
+    expect(jamie.status).toBe('responded');
+    expect(jamie.recurringRules).toHaveLength(1);
+    expect(jamie.recurringRules[0].label).toBe('Office Work');
+    expect(jamie.recurringRules[0].exceptions).toContain('2026-12-08');
+
+    // Consensus only finds Tue 2026-12-08 free because Mon & Wed are blocked by Office Work
+    const consensus = computeConsensus(
+      linkJson.state.event,
+      linkJson.state.participants,
+      new Set(),
+      'en',
+      (k) => k
+    );
+    expect(consensus.matches).toHaveLength(1);
+    expect(consensus.matches[0].dateStart).toBe('2026-12-08');
   });
 });
 

@@ -497,16 +497,30 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
     expect(hostUnlock.status).toBe(200);
     expect((await hostUnlock.json()).event.status).toBe('polling');
 
-    // Member1 cannot delete themselves as host, Host CAN delete Member1
-    const m1Delete = await participantDelete(
+    // Member2 cannot delete Member1 (403); Member1 CAN leave themselves (200); Host CAN remove Member1 (200)
+    const m2Delete = await participantDelete(
+      jsonRequest(`http://localhost:3000/api/events/${eventId}/participants/${m1Pid}`, 'DELETE', undefined, member2Cookie),
+      { params: Promise.resolve({ id: eventId, pid: m1Pid }) }
+    );
+    expect(m2Delete.status).toBe(403);
+
+    const m1SelfLeave = await participantDelete(
       jsonRequest(`http://localhost:3000/api/events/${eventId}/participants/${m1Pid}`, 'DELETE', undefined, member1Cookie),
       { params: Promise.resolve({ id: eventId, pid: m1Pid }) }
     );
-    expect(m1Delete.status).toBe(403);
+    expect(m1SelfLeave.status).toBe(200);
+    expect((await m1SelfLeave.json()).participants).toHaveLength(1);
+
+    const rejoinAgain = await participantsPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventId}/participants`, 'POST', {}, member1Cookie),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(rejoinAgain.status).toBe(201);
+    const m1Pid2 = (await rejoinAgain.json()).participantId as string;
 
     const hostDelete = await participantDelete(
-      jsonRequest(`http://localhost:3000/api/events/${eventId}/participants/${m1Pid}`, 'DELETE', undefined, hostCookie),
-      { params: Promise.resolve({ id: eventId, pid: m1Pid }) }
+      jsonRequest(`http://localhost:3000/api/events/${eventId}/participants/${m1Pid2}`, 'DELETE', undefined, hostCookie),
+      { params: Promise.resolve({ id: eventId, pid: m1Pid2 }) }
     );
     expect(hostDelete.status).toBe(200);
     expect((await hostDelete.json()).participants).toHaveLength(1);
@@ -986,7 +1000,15 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
       eventId: eventAId,
       label: 'Confirmed Raid',
     });
-    expect(bM2.accountBusyBlocks).toHaveLength(0);
+    expect(
+      bM2.accountBusyBlocks.filter((b: { source?: string }) => b.source === 'confirmedEvent')
+    ).toHaveLength(0);
+    expect(
+      bM2.accountBusyBlocks.some(
+        (b: { id: string; source?: string; startMin: number | null }) =>
+          b.id.startsWith(`evsync:${eventAId}:`) && b.source === 'manual' && b.startMin === 840
+      )
+    ).toBe(true);
 
     // Consensus on Event B marks 14:00-16:00 unavailable for Member1 (so only 13:00-14:00 or 16:00-18:00 have 2/2 free)
     const consensusB = computeConsensus(
@@ -1141,5 +1163,194 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
         .find((m: { id: string }) => m.id === 'dev-host-1')
         .busyBlocks.some((b: { eventId?: string }) => b.eventId === eventAId)
     ).toBe(false);
+  });
+
+  it('syncs in-event manualBusy to personal busy blocks, supports day-free + routine exclusions, and tracks confirmed event join/leave', async () => {
+    const { POST: dayFreePost } = await import('@/app/api/me/day-free/route');
+
+    const hostLogin = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'host' })
+    );
+    const hostCookie = extractCookiePair(hostLogin, SESSION_COOKIE_NAME)!;
+
+    const m1Login = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'member1' })
+    );
+    const m1Cookie = extractCookiePair(m1Login, SESSION_COOKIE_NAME)!;
+
+    // 1. Host creates Event X (Dec 14-16 2026) and Member1 marks manualBusy inside Event X
+    const createX = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Project Sync',
+          mode: 'timeSlot',
+          searchStart: '2026-12-14',
+          searchEnd: '2026-12-16',
+          dayStartMin: 540,
+          dayEndMin: 1080,
+          durationMode: 'fixed',
+          durationValue: 2,
+        },
+        hostCookie
+      )
+    );
+    const { eventId: evXId } = await createX.json();
+
+    const joinM1X = await participantsPost(
+      jsonRequest(`http://localhost:3000/api/events/${evXId}/participants`, 'POST', {}, m1Cookie),
+      { params: Promise.resolve({ id: evXId }) }
+    );
+    const m1PidX = (await joinM1X.json()).participantId as string;
+
+    await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${evXId}/participants/${m1PidX}`,
+        'PATCH',
+        { status: 'responded', manualBusy: ['2026-12-14|600', '2026-12-14|615'] },
+        m1Cookie
+      ),
+      { params: Promise.resolve({ id: evXId, pid: m1PidX }) }
+    );
+
+    // Synced to GET /api/me/busy-blocks
+    const m1Blocks1 = await (
+      await busyBlocksGet(
+        new Request('http://localhost:3000/api/me/busy-blocks', { headers: { cookie: m1Cookie } })
+      )
+    ).json();
+    const evSyncBlock = m1Blocks1.busyBlocks.find((b: { id: string }) =>
+      b.id.startsWith(`evsync:${evXId}:`)
+    );
+    expect(evSyncBlock).toMatchObject({
+      dateStart: '2026-12-14',
+      startMin: 600,
+      endMin: 630,
+    });
+
+    // Deleting the synced block from /api/me/busy-blocks removes manualBusy from Event X too
+    await busyBlocksDelete(
+      new Request(`http://localhost:3000/api/me/busy-blocks?id=${encodeURIComponent(evSyncBlock.id)}`, {
+        method: 'DELETE',
+        headers: { cookie: m1Cookie },
+      })
+    );
+    const evXAfterBlockDelete = await (
+      await eventGet(
+        new Request(`http://localhost:3000/api/events/${evXId}`, { headers: { cookie: m1Cookie } }),
+        { params: Promise.resolve({ id: evXId }) }
+      )
+    ).json();
+    expect(
+      evXAfterBlockDelete.participants.find((p: { id: string }) => p.id === m1PidX).manualBusy
+    ).toEqual([]);
+
+    // 2. Routine with exclusion & POST /api/me/day-free
+    await routinesPut(
+      jsonRequest(
+        'http://localhost:3000/api/me/routines',
+        'PUT',
+        {
+          routines: [
+            {
+              id: 'r-work-mon-fri',
+              label: 'Weekday Job',
+              days: [0, 1, 2, 3, 4],
+              startMin: 540,
+              endMin: 1080,
+              isPublicLabel: true,
+              enabled: true,
+              exceptions: [],
+            },
+          ],
+        },
+        m1Cookie
+      )
+    );
+    await busyBlocksPost(
+      jsonRequest(
+        'http://localhost:3000/api/me/busy-blocks',
+        'POST',
+        {
+          dateStart: '2026-12-14',
+          dateEnd: '2026-12-16',
+          startMin: null,
+          endMin: null,
+          label: 'Trip',
+          isPublicLabel: true,
+        },
+        m1Cookie
+      )
+    );
+
+    // Mark Tue 2026-12-15 free all day -> splits Dec 14-16 into Dec 14 and Dec 16, and adds 2026-12-15 to routine exceptions
+    const dayFreeRes = await dayFreePost(
+      jsonRequest('http://localhost:3000/api/me/day-free', 'POST', { date: '2026-12-15' }, m1Cookie)
+    );
+    expect(dayFreeRes.status).toBe(200);
+    const dayFreeJson = await dayFreeRes.json();
+    expect(dayFreeJson.exemptedRoutinesCount).toBe(1);
+
+    const routinesAfter = await (
+      await routinesGet(new Request('http://localhost:3000/api/me/routines', { headers: { cookie: m1Cookie } }))
+    ).json();
+    expect(routinesAfter.routines[0].exceptions).toContain('2026-12-15');
+
+    const calDec = await (
+      await calendarGet(
+        new Request('http://localhost:3000/api/calendar?month=2026-12', { headers: { cookie: m1Cookie } })
+      )
+    ).json();
+    const m1Cal = calDec.members.find((m: { id: string }) => m.id === 'dev-member-1');
+    expect(m1Cal.busyBlocks.some((b: { dateStart: string; dateEnd: string }) => '2026-12-15' >= b.dateStart && '2026-12-15' <= b.dateEnd)).toBe(false);
+
+    // 3. Joining a confirmed event adds it to /api/me/busy-blocks, leaving removes it
+    await confirmPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${evXId}/confirm`,
+        'POST',
+        { keys: ['2026-12-15|900', '2026-12-15|915'] },
+        hostCookie
+      ),
+      { params: Promise.resolve({ id: evXId }) }
+    );
+
+    // Member1 leaves -> confirmed event disappears from /api/me/busy-blocks
+    const leaveRes = await participantDelete(
+      new Request(`http://localhost:3000/api/events/${evXId}/participants/${m1PidX}`, {
+        method: 'DELETE',
+        headers: { cookie: m1Cookie },
+      }),
+      { params: Promise.resolve({ id: evXId, pid: m1PidX }) }
+    );
+    expect(leaveRes.status).toBe(200);
+
+    const blocksAfterLeave = await (
+      await busyBlocksGet(
+        new Request('http://localhost:3000/api/me/busy-blocks', { headers: { cookie: m1Cookie } })
+      )
+    ).json();
+    expect(
+      blocksAfterLeave.busyBlocks.some((b: { eventId?: string }) => b.eventId === evXId)
+    ).toBe(false);
+
+    // Member1 re-joins the confirmed event -> automatically responded & appears in /api/me/busy-blocks
+    const rejoinConfirmed = await participantsPost(
+      jsonRequest(`http://localhost:3000/api/events/${evXId}/participants`, 'POST', {}, m1Cookie),
+      { params: Promise.resolve({ id: evXId }) }
+    );
+    expect(rejoinConfirmed.status).toBe(201);
+    const blocksAfterRejoin = await (
+      await busyBlocksGet(
+        new Request('http://localhost:3000/api/me/busy-blocks', { headers: { cookie: m1Cookie } })
+      )
+    ).json();
+    expect(
+      blocksAfterRejoin.busyBlocks.some(
+        (b: { source?: string; eventId?: string }) =>
+          b.source === 'confirmedEvent' && b.eventId === evXId
+      )
+    ).toBe(true);
   });
 });

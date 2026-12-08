@@ -9,11 +9,13 @@ import {
   ExternalLink,
   Link2,
   Lock,
+  LogOut,
   MapPin,
   Pencil,
   RefreshCw,
   Send,
   Server,
+  UserPlus,
 } from 'lucide-react';
 import Link from 'next/link';
 import { useState } from 'react';
@@ -28,9 +30,13 @@ interface TopBarProps {
   hostAvatarUrl?: string | null;
   hostColor?: string | null;
   isHost: boolean;
+  hasJoined?: boolean;
+  leavingEvent?: boolean;
   syncingDiscord?: boolean;
   onShareLink: () => void;
   onOpenEdit: () => void;
+  onJoinEvent?: () => void;
+  onLeaveEvent?: () => void;
   onSyncDiscord?: () => void;
   onOpenDiscordEventModal?: () => void;
 }
@@ -40,9 +46,13 @@ export function TopBar({
   hostAvatarUrl,
   hostColor,
   isHost,
+  hasJoined = false,
+  leavingEvent = false,
   syncingDiscord = false,
   onShareLink,
   onOpenEdit,
+  onJoinEvent,
+  onLeaveEvent,
   onSyncDiscord,
   onOpenDiscordEventModal,
 }: TopBarProps) {
@@ -107,12 +117,12 @@ export function TopBar({
 
   let dateDisplay = formatDateSpan(event.searchStart, event.searchEnd, lang, true);
   let timeDisplay =
-    event.mode === 'dateOnly' ? t('allDay') : `${formatMinutes(event.dayStartMin)}–${formatMinutes(event.dayEndMin)}`;
+    event.mode === 'dateOnly' ? t('allDay') : `${formatMinutes(event.dayStartMin)}–${formatMinutes(event.dayEndMin)} HKT`;
 
   if (event.status === 'confirmed' && event.confirmed) {
     dateDisplay = formatDateSpan(event.confirmed.dateStart, event.confirmed.dateEnd, lang, true);
     if (event.mode === 'timeSlot' && event.confirmed.startMin !== null && event.confirmed.endMin !== null) {
-      timeDisplay = `${formatMinutes(event.confirmed.startMin)}–${formatMinutes(event.confirmed.endMin)}`;
+      timeDisplay = `${formatMinutes(event.confirmed.startMin)}–${formatMinutes(event.confirmed.endMin)} HKT`;
     }
   }
 
@@ -202,9 +212,34 @@ export function TopBar({
               </Button>
             </>
           ) : (
-            <Badge tone="neutral" className="hidden sm:inline-flex">
-              {t('hostOnlyEditing')}
-            </Badge>
+            <>
+              {!hasJoined && onJoinEvent ? (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={onJoinEvent}
+                  className="min-h-[40px] sm:min-h-[36px]"
+                >
+                  <UserPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  <span>{t('joinEventBtn')}</span>
+                </Button>
+              ) : hasJoined && onLeaveEvent ? (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  busy={leavingEvent}
+                  onClick={onLeaveEvent}
+                  className="min-h-[40px] sm:min-h-[36px]"
+                >
+                  {!leavingEvent && <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />}
+                  <span className="sm:hidden">{t('leaveEventShort')}</span>
+                  <span className="hidden sm:inline">{t('leaveEventBtn')}</span>
+                </Button>
+              ) : null}
+              <Badge tone="neutral" className="hidden sm:inline-flex">
+                {t('hostOnlyEditing')}
+              </Badge>
+            </>
           )}
         </div>
       </div>

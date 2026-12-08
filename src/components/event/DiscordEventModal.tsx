@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
 import { Alert, Button, Card, Spinner, cx } from '@/components/ui';
+import { HKT_TIMEZONE } from '@/lib/dates';
 import type { DiscordGuildChannels, DiscordGuildsResponse, EventWithDiscord } from '@/lib/discordFormat';
 import type { EventResponseDTO } from '@/lib/types';
 
@@ -239,12 +240,15 @@ export function DiscordEventModal({
   const formatStartTime = (iso: string) => {
     if (!iso) return '';
     try {
-      return new Intl.DateTimeFormat(lang === 'zh' ? 'zh-Hant' : 'en-US', {
+      const formatted = new Intl.DateTimeFormat(lang === 'zh' ? 'zh-Hant' : 'en-US', {
+        timeZone: HKT_TIMEZONE,
         month: 'short',
         day: 'numeric',
         hour: '2-digit',
         minute: '2-digit',
+        hour12: false,
       }).format(new Date(iso));
+      return `${formatted} HKT`;
     } catch {
       return iso;
     }

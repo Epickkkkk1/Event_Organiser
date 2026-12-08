@@ -2,7 +2,10 @@ import { nanoid } from 'nanoid';
 import { NextResponse } from 'next/server';
 import { diffDays } from '@/lib/dates';
 import {
+  getAllUserBusyBlocksIncludingEvents,
   getRepo,
+  removeSyncedEventBusyBlock,
+  resolveSessionGuilds,
   ServiceError,
   toUserBusyBlockDTO,
 } from '@/lib/server/eventService';
@@ -23,10 +26,13 @@ function isValidIsoDate(val: string): boolean {
 export async function GET(req: Request) {
   try {
     const session = requireSessionFromRequest(req);
-    const repo = await getRepo();
-    const rows = await repo.getUserBusyBlocks(session.userId);
+    const guilds = await resolveSessionGuilds(session);
+    const busyBlocks = await getAllUserBusyBlocksIncludingEvents(
+      session.userId,
+      guilds.map((g) => g.id)
+    );
     return NextResponse.json({
-      busyBlocks: rows.map(toUserBusyBlockDTO),
+      busyBlocks,
     });
   } catch (err) {
     return handleRouteError(err);
@@ -93,11 +99,15 @@ export async function POST(req: Request) {
       created_at: Date.now(),
     });
 
-    const allRows = await repo.getUserBusyBlocks(session.userId);
+    const guilds = await resolveSessionGuilds(session);
+    const busyBlocks = await getAllUserBusyBlocksIncludingEvents(
+      session.userId,
+      guilds.map((g) => g.id)
+    );
     return NextResponse.json(
       {
         busyBlock: toUserBusyBlockDTO(inserted),
-        busyBlocks: allRows.map(toUserBusyBlockDTO),
+        busyBlocks,
       },
       { status: 201 }
     );
@@ -125,12 +135,15 @@ export async function DELETE(req: Request) {
       throw new ServiceError(400, 'MISSING_BLOCK_ID', 'Busy block id is required');
     }
 
-    const repo = await getRepo();
-    await repo.deleteUserBusyBlock(session.userId, blockId);
-    const allRows = await repo.getUserBusyBlocks(session.userId);
+    await removeSyncedEventBusyBlock(session.userId, blockId);
+    const guilds = await resolveSessionGuilds(session);
+    const busyBlocks = await getAllUserBusyBlocksIncludingEvents(
+      session.userId,
+      guilds.map((g) => g.id)
+    );
     return NextResponse.json({
       ok: true,
-      busyBlocks: allRows.map(toUserBusyBlockDTO),
+      busyBlocks,
     });
   } catch (err) {
     return handleRouteError(err);

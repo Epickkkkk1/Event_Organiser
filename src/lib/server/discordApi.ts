@@ -1,4 +1,4 @@
-import { formatDateSpan, formatDeadline, formatMinutes, parseDateMs } from '../dates';
+import { formatDateSpan, formatDeadline, formatMinutes, parseHktDateTimeMs, SLOT_STEP_MIN } from '../dates';
 import type { ConfirmedWindow, EventDTO } from '../types';
 
 export const DISCORD_API_BASE = 'https://discord.com/api/v10';
@@ -120,7 +120,7 @@ function buildEventUrl(appBaseUrl: string, eventId: string): string {
   return `${base}/e/${eventId}`;
 }
 
-/** Convert a ConfirmedWindow into deterministic UTC timestamps with end > start. */
+/** Convert a ConfirmedWindow into deterministic UTC timestamps from HKT (UTC+8) with end > start. */
 export function resolveConfirmedTimestamps(confirmed: ConfirmedWindow): {
   startMs: number;
   endMs: number;
@@ -133,14 +133,14 @@ export function resolveConfirmedTimestamps(confirmed: ConfirmedWindow): {
   let endMs: number;
 
   if (confirmed.startMin !== null && confirmed.endMin !== null) {
-    startMs = parseDateMs(confirmed.dateStart) + confirmed.startMin * 60_000;
-    endMs = parseDateMs(confirmed.dateEnd) + confirmed.endMin * 60_000;
+    startMs = parseHktDateTimeMs(confirmed.dateStart, confirmed.startMin);
+    endMs = parseHktDateTimeMs(confirmed.dateEnd, confirmed.endMin);
     if (endMs <= startMs) {
-      endMs = startMs + 30 * 60_000;
+      endMs = startMs + SLOT_STEP_MIN * 60_000;
     }
   } else {
-    startMs = parseDateMs(confirmed.dateStart);
-    endMs = parseDateMs(confirmed.dateEnd) + (23 * 60 + 59) * 60_000;
+    startMs = parseHktDateTimeMs(confirmed.dateStart, 0);
+    endMs = parseHktDateTimeMs(confirmed.dateEnd, 23 * 60 + 59);
     if (endMs <= startMs) {
       endMs = startMs + 24 * 60 * 60_000;
     }
@@ -215,7 +215,7 @@ export async function postOrUpdatePollAnnouncement(params: {
   const dateSpan = formatDateSpan(event.searchStart, event.searchEnd, 'en', true);
   const windowValue =
     event.mode === 'timeSlot'
-      ? `${dateSpan} (${formatMinutes(event.dayStartMin)}–${formatMinutes(event.dayEndMin)})`
+      ? `${dateSpan} (${formatMinutes(event.dayStartMin)}–${formatMinutes(event.dayEndMin)} HKT)`
       : dateSpan;
 
   const fields: Array<{ name: string; value: string; inline?: boolean }> = [
@@ -232,7 +232,7 @@ export async function postOrUpdatePollAnnouncement(params: {
     fields.push({ name: 'Location', value: event.location.slice(0, 1024), inline: true });
   }
   if (event.deadline) {
-    fields.push({ name: 'Deadline', value: formatDeadline(event.deadline, 'en'), inline: true });
+    fields.push({ name: 'Deadline', value: `${formatDeadline(event.deadline, 'en')} HKT`, inline: true });
   }
 
   const embed: Record<string, unknown> = {

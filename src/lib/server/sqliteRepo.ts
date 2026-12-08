@@ -383,8 +383,8 @@ const sqliteRepo: EventRepository = {
       db.prepare('DELETE FROM user_routines WHERE user_id = ?').run(userId);
       const insertRoutine = db.prepare(
         `INSERT INTO user_routines (
-          id, user_id, label, days_json, start_min, end_min, is_public_label, enabled, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          id, user_id, label, days_json, start_min, end_min, is_public_label, enabled, exceptions_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const r of routines) {
         insertRoutine.run(
@@ -396,6 +396,7 @@ const sqliteRepo: EventRepository = {
           r.end_min,
           r.is_public_label,
           r.enabled,
+          r.exceptions_json ?? '[]',
           r.created_at
         );
       }

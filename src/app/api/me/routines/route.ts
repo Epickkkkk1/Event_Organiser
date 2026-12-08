@@ -19,7 +19,10 @@ interface RoutineInput {
   endMin?: unknown;
   isPublicLabel?: unknown;
   enabled?: unknown;
+  exceptions?: unknown;
 }
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
 export async function GET(req: Request) {
   try {
@@ -77,6 +80,17 @@ export async function PUT(req: Request) {
           ? item.id.trim().slice(0, 64)
           : nanoid(10);
 
+      const exceptions = Array.isArray(item.exceptions)
+        ? [
+            ...new Set(
+              item.exceptions
+                .filter((d): d is string => typeof d === 'string')
+                .map((d) => d.trim())
+                .filter((d) => ISO_DATE_RE.test(d))
+            ),
+          ].sort()
+        : [];
+
       return {
         id,
         user_id: session.userId,
@@ -86,6 +100,7 @@ export async function PUT(req: Request) {
         end_min: Math.round(endMin),
         is_public_label: item.isPublicLabel ? 1 : 0,
         enabled: item.enabled !== false ? 1 : 0,
+        exceptions_json: JSON.stringify(exceptions),
         created_at: now + idx,
       };
     });

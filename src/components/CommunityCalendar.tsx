@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  CalendarCheck2,
   CalendarPlus,
   ChevronLeft,
   ChevronRight,
@@ -30,7 +31,7 @@ import type {
   ViewMode,
 } from '@/lib/types';
 
-const TIME_STEPS: number[] = Array.from({ length: 49 }, (_, i) => i * 30);
+const TIME_STEPS: number[] = Array.from({ length: 97 }, (_, i) => i * 15);
 
 function shiftMonth(monthStr: string, delta: number): string {
   const [y, m] = monthStr.split('-').map(Number);
@@ -98,6 +99,7 @@ function getMemberDayBusyReasons(
 
   for (const r of member.routines) {
     if (!r.enabled || !r.days.includes(wd)) continue;
+    if (r.exceptions?.includes(dateStr)) continue;
     const timeText = `${formatMinutes(r.startMin)}–${formatMinutes(r.endMin)}`;
     const title = r.label ? `${r.label} (${timeText})` : `${recurringFallback} (${timeText})`;
     reasons.push({ text: title, isAllDay: false });
@@ -125,6 +127,7 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
   const [partialLabel, setPartialLabel] = useState('');
   const [partialPrivate, setPartialPrivate] = useState(true);
   const [actionError, setActionError] = useState('');
+  const [dayFreeNote, setDayFreeNote] = useState('');
 
   const fetchCalendar = useCallback(async (targetMonth: string) => {
     setLoading(true);
@@ -225,28 +228,15 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
     );
   }, [viewerMember, activeDate]);
 
-  const handleToggleDayBusy = async () => {
+  const handleMarkDayBusy = async () => {
     setActionError('');
+    setDayFreeNote('');
+    const alreadyAllDayBusy = viewerBlocksOnSelectedDate.some(
+      (b) => b.dateStart === activeDate && b.dateEnd === activeDate && b.startMin === null && b.endMin === null
+    );
+    if (alreadyAllDayBusy) return;
     setTogglingBusy(true);
     try {
-      if (viewerBlocksOnSelectedDate.length > 0) {
-        const singleDayBlocks = viewerBlocksOnSelectedDate.filter(
-          (b) => b.dateStart === activeDate && b.dateEnd === activeDate
-        );
-        if (singleDayBlocks.length > 0) {
-          await Promise.all(
-            singleDayBlocks.map((b) =>
-              fetch(`/api/me/busy-blocks?id=${encodeURIComponent(b.id)}`, {
-                method: 'DELETE',
-                credentials: 'include',
-              })
-            )
-          );
-          await fetchCalendar(month);
-          return;
-        }
-      }
-
       const res = await fetch('/api/me/busy-blocks', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -265,6 +255,38 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
         return;
       }
       await fetchCalendar(month);
+    } catch {
+      setActionError(t('toastActionFailed'));
+    } finally {
+      setTogglingBusy(false);
+    }
+  };
+
+  const handleMarkDayFree = async () => {
+    setActionError('');
+    setDayFreeNote('');
+    setTogglingBusy(true);
+    try {
+      const res = await fetch('/api/me/day-free', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ date: activeDate }),
+      });
+      if (!res.ok) {
+        setActionError(t('toastActionFailed'));
+        return;
+      }
+      await fetchCalendar(month);
+      const hasConfirmedOnDay = viewerMember?.busyBlocks.some(
+        (b) =>
+          b.source === 'confirmedEvent' &&
+          activeDate >= b.dateStart &&
+          activeDate <= b.dateEnd
+      );
+      if (hasConfirmedOnDay) {
+        setDayFreeNote(t('dayFreeConfirmedNote'));
+      }
     } catch {
       setActionError(t('toastActionFailed'));
     } finally {
@@ -323,8 +345,8 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
 
   const desktopDays = getDayNames(lang);
   const compactDays = getCompactDayNames(lang);
-  const hasViewerSingleDayBlock = viewerBlocksOnSelectedDate.some(
-    (b) => b.dateStart === activeDate && b.dateEnd === activeDate
+  const hasViewerAllDayBusyBlock = viewerBlocksOnSelectedDate.some(
+    (b) => b.dateStart === activeDate && b.dateEnd === activeDate && b.startMin === null && b.endMin === null
   );
 
   return (
@@ -501,6 +523,7 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
                     onClick={() => {
                       setSelectedDate(dateStr);
                       setActionError('');
+                      setDayFreeNote('');
                     }}
                     className={cx(
                       'min-h-[54px] sm:min-h-[76px] rounded-lg border p-1 sm:p-1.5 text-left transition-colors relative flex flex-col justify-between cursor-pointer',
@@ -600,12 +623,23 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
 
               <div className="flex flex-wrap items-center gap-2">
                 <Button
-                  variant={hasViewerSingleDayBlock ? 'secondary' : 'primary'}
+                  variant={hasViewerAllDayBusyBlock ? 'secondary' : 'primary'}
                   size="sm"
                   busy={togglingBusy}
-                  onClick={handleToggleDayBusy}
+                  disabled={hasViewerAllDayBusyBlock}
+                  onClick={handleMarkDayBusy}
                 >
-                  {hasViewerSingleDayBlock ? t('clearDayBusyBtn') : t('markDayBusyBtn')}
+                  {t('markDayBusyBtn')}
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  busy={togglingBusy}
+                  onClick={handleMarkDayFree}
+                  className="border-emerald-300 bg-emerald-50/70 text-emerald-800 hover:bg-emerald-100 dark:border-emerald-700/70 dark:bg-emerald-950/40 dark:text-emerald-300 dark:hover:bg-emerald-950/70"
+                >
+                  <CalendarCheck2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t('markDayFreeBtn')}</span>
                 </Button>
                 <Button
                   variant="secondary"
@@ -626,6 +660,7 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
             </div>
 
             {actionError ? <Alert kind="error">{actionError}</Alert> : null}
+            {dayFreeNote ? <Alert kind="info">{dayFreeNote}</Alert> : null}
 
             {showPartialForm ? (
               <form

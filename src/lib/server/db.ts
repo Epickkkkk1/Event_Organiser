@@ -28,6 +28,7 @@ CREATE TABLE IF NOT EXISTS user_routines (
   end_min INTEGER NOT NULL DEFAULT 1080,
   is_public_label INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
+  exceptions_json TEXT NOT NULL DEFAULT '[]',
   created_at INTEGER NOT NULL
 );
 
@@ -112,7 +113,7 @@ CREATE INDEX IF NOT EXISTS idx_rules_participant ON recurring_rules(participant_
 
 function ensureColumns(
   db: DatabaseSync,
-  table: 'users' | 'events' | 'participants',
+  table: 'users' | 'user_routines' | 'events' | 'participants',
   columns: Array<{ name: string; definition: string }>
 ): void {
   const existing = new Set(
@@ -152,6 +153,9 @@ export function getDb(): DatabaseSync {
   // Migrate existing SQLite databases idempotently before creating column-dependent indexes
   ensureColumns(db, 'users', [
     { name: 'guilds_json', definition: "TEXT NOT NULL DEFAULT '[]'" },
+  ]);
+  ensureColumns(db, 'user_routines', [
+    { name: 'exceptions_json', definition: "TEXT NOT NULL DEFAULT '[]'" },
   ]);
   ensureColumns(db, 'events', [
     { name: 'host_user_id', definition: 'TEXT' },
