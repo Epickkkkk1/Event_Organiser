@@ -4,6 +4,7 @@ import {
   listBotGuilds,
   listGuildChannels,
 } from '@/lib/server/discordApi';
+import { resolveSessionGuilds } from '@/lib/server/eventService';
 import { handleRouteError, requireSessionFromRequest } from '@/lib/server/http';
 
 export const runtime = 'nodejs';
@@ -17,9 +18,12 @@ export async function GET(req: Request) {
       return NextResponse.json({ botConfigured: false, guilds: [] });
     }
 
-    const botGuilds = await listBotGuilds();
+    const [botGuilds, userGuilds] = await Promise.all([
+      listBotGuilds(),
+      resolveSessionGuilds(session),
+    ]);
     const botGuildIds = new Set(botGuilds.map((g) => g.id));
-    const mutualGuilds = session.guilds.filter((g) => botGuildIds.has(g.id));
+    const mutualGuilds = userGuilds.filter((g) => botGuildIds.has(g.id));
 
     const guilds = await Promise.all(
       mutualGuilds.map(async (g) => {

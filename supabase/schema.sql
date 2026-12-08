@@ -7,9 +7,12 @@ CREATE TABLE IF NOT EXISTS public.users (
   global_name TEXT,
   avatar_url TEXT,
   default_color TEXT,
+  guilds_json TEXT NOT NULL DEFAULT '[]',
   created_at BIGINT NOT NULL,
   updated_at BIGINT NOT NULL
 );
+
+ALTER TABLE public.users ADD COLUMN IF NOT EXISTS guilds_json TEXT NOT NULL DEFAULT '[]';
 
 CREATE TABLE IF NOT EXISTS public.user_routines (
   id TEXT PRIMARY KEY,

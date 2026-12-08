@@ -72,17 +72,45 @@ function signEncodedPayload(encodedPayload: string, secret: string): Buffer {
 }
 
 export function createSessionCookieValue(
-  payload: Omit<SessionPayload, 'exp'> & { exp?: number }
+  payload: Omit<SessionPayload, 'exp' | 'guilds'> & { guilds?: DiscordGuildSummary[]; exp?: number }
 ): string {
   const secret = getSessionSecret();
   const fullPayload: SessionPayload = {
     userId: payload.userId,
-    guilds: payload.guilds,
+    guilds: Array.isArray(payload.guilds) ? payload.guilds : [],
     exp: payload.exp ?? Date.now() + DEFAULT_SESSION_TTL_MS,
   };
   const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
   const sig = signEncodedPayload(encoded, secret).toString('base64url');
   return `${encoded}.${sig}`;
+}
+
+export function parseUserGuildsJson(raw: string | null | undefined): DiscordGuildSummary[] {
+  if (!raw || typeof raw !== 'string') return [];
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(isValidGuildSummary).map((g) => ({
+      id: g.id,
+      name: g.name,
+      icon: g.icon ?? null,
+      permissions: g.permissions,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+export function isSecureRequest(req: Request): boolean {
+  const forwardedProto = req.headers.get('x-forwarded-proto')?.split(',')[0]?.trim().toLowerCase();
+  if (forwardedProto) {
+    return forwardedProto === 'https';
+  }
+  try {
+    return new URL(req.url).protocol === 'https:';
+  } catch {
+    return process.env.NODE_ENV === 'production';
+  }
 }
 
 function isValidGuildSummary(item: unknown): item is DiscordGuildSummary {
@@ -179,14 +207,25 @@ export function isDevAuthEnabled(): boolean {
   return !isDiscordOAuthConfigured();
 }
 
-export function isGuildAllowedByApp(userGuildIds: string[]): boolean {
+export function getAllowedGuildIds(): string[] {
   const raw = process.env.DISCORD_ALLOWED_GUILD_IDS;
-  if (!raw || !raw.trim()) return true;
-  const allowed = raw
+  if (!raw || !raw.trim()) return [];
+  return raw
     .split(',')
     .map((id) => id.trim())
     .filter(Boolean);
+}
+
+export function isGuildAllowedByApp(userGuildIds: string[]): boolean {
+  const allowed = getAllowedGuildIds();
   if (allowed.length === 0) return true;
   const userSet = new Set(userGuildIds);
   return allowed.some((id) => userSet.has(id));
+}
+
+export function filterAllowedGuilds<T extends { id: string }>(guilds: T[]): T[] {
+  const allowed = getAllowedGuildIds();
+  if (allowed.length === 0) return guilds;
+  const allowedSet = new Set(allowed);
+  return guilds.filter((g) => allowedSet.has(g.id));
 }

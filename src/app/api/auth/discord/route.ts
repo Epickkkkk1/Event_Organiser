@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
   isDiscordOAuthConfigured,
+  isSecureRequest,
   OAUTH_STATE_COOKIE_NAME,
   sanitizeNextPath,
 } from '@/lib/server/auth';
@@ -33,7 +34,7 @@ export async function GET(req: Request) {
     httpOnly: true,
     sameSite: 'lax',
     path: '/',
-    secure: process.env.NODE_ENV === 'production',
+    secure: isSecureRequest(req),
     maxAge: 600,
   });
 

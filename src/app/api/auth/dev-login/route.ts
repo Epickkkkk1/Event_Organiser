@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { createSessionCookieValue, isDevAuthEnabled } from '@/lib/server/auth';
+import { createSessionCookieValue, isDevAuthEnabled, isSecureRequest } from '@/lib/server/auth';
 import { getRepo, toUserDTO } from '@/lib/server/eventService';
 import {
   handleRouteError,
@@ -91,13 +91,14 @@ export async function POST(req: Request) {
       global_name: target.globalName,
       avatar_url: null,
       default_color: existing ? undefined : target.defaultColor,
+      guilds_json: JSON.stringify(DEV_GUILDS),
       created_at: existing?.created_at ?? now,
       updated_at: now,
     });
 
     const signedSession = createSessionCookieValue({
       userId: userRow.id,
-      guilds: DEV_GUILDS,
+      guilds: [],
       exp: now + SESSION_COOKIE_TTL_SECONDS * 1000,
     });
 
@@ -105,7 +106,7 @@ export async function POST(req: Request) {
       user: toUserDTO(userRow),
       guilds: DEV_GUILDS,
     });
-    setSessionCookie(res, signedSession);
+    setSessionCookie(res, signedSession, isSecureRequest(req));
     return res;
   } catch (err) {
     return handleRouteError(err);

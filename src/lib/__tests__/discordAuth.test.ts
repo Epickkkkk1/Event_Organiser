@@ -173,7 +173,10 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
       }
       if (url === 'https://discord.com/api/users/@me/guilds') {
         return new Response(
-          JSON.stringify([{ id: 'guild-allowed', name: 'Allowed Guild', icon: null, permissions: '8' }]),
+          JSON.stringify([
+            { id: 'guild-allowed', name: 'Allowed Guild', icon: null, permissions: '8' },
+            { id: 'guild-other-hidden', name: 'Hidden Other Guild', icon: null, permissions: '0' },
+          ]),
           { status: 200 }
         );
       }
@@ -215,6 +218,7 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
     expect(meJson.user.globalName).toBe('Alice D.');
     expect(meJson.user.avatarUrl).toBe('https://cdn.discordapp.com/avatars/555000111222/avhash123.png');
     expect(meJson.guilds).toHaveLength(1);
+    expect(meJson.guilds[0].id).toBe('guild-allowed');
   });
 
   it('persists user_routines via /api/me/routines and applies them on participant join', async () => {
@@ -496,8 +500,98 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
     expect((await hostDelete.json()).participants).toHaveLength(1);
 
     // Logout clears cookie
-    const logoutRes = await logoutPost();
+    const logoutRes = await logoutPost(new Request('http://localhost:3000/api/auth/logout', { method: 'POST' }));
     expect(logoutRes.status).toBe(200);
     expect(extractCookiePair(logoutRes, SESSION_COOKIE_NAME)).toBe(`${SESSION_COOKIE_NAME}=`);
+  });
+
+  it('keeps session cookie small for users in 100 Discord guilds while preserving guilds in DB', async () => {
+    process.env.DISCORD_CLIENT_ID = 'client-123';
+    process.env.DISCORD_CLIENT_SECRET = 'secret-456';
+    process.env.DISCORD_REDIRECT_URI = 'http://localhost:3000/api/auth/discord/callback';
+
+    const authRes = await discordStartGet(new Request('http://localhost:3000/api/auth/discord?next=/'));
+    const stateCookie = extractCookiePair(authRes, OAUTH_STATE_COOKIE_NAME);
+    const authUrl = new URL(authRes.headers.get('location')!);
+    const state = authUrl.searchParams.get('state')!;
+
+    const manyGuilds = Array.from({ length: 100 }, (_, i) => ({
+      id: `guild-${i + 1}`,
+      name: `Very Long Discord Community Server Name #${i + 1}`,
+      icon: `iconhash_${i + 1}_abcdef1234567890`,
+      permissions: '2147483647',
+    }));
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === 'https://discord.com/api/oauth2/token') {
+        return new Response(JSON.stringify({ access_token: 'tok-100' }), { status: 200 });
+      }
+      if (url === 'https://discord.com/api/users/@me') {
+        return new Response(
+          JSON.stringify({ id: '999888777666', username: 'many_servers', global_name: 'Many Servers' }),
+          { status: 200 }
+        );
+      }
+      if (url === 'https://discord.com/api/users/@me/guilds') {
+        return new Response(JSON.stringify(manyGuilds), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as typeof fetch;
+
+    try {
+      const cbRes = await discordCallbackGet(
+        new Request(`http://localhost:3000/api/auth/discord/callback?code=c100&state=${state}`, {
+          headers: { cookie: stateCookie! },
+        })
+      );
+      expect(cbRes.status).toBe(307);
+
+      const sessionCookie = extractCookiePair(cbRes, SESSION_COOKIE_NAME);
+      expect(sessionCookie).toBeTruthy();
+      expect(sessionCookie!.length).toBeLessThan(512);
+
+      const meRes = await authMeGet(
+        new Request('http://localhost:3000/api/auth/me', {
+          headers: { cookie: sessionCookie! },
+        })
+      );
+      expect(meRes.status).toBe(200);
+      const meJson = await meRes.json();
+      expect(meJson.user.id).toBe('999888777666');
+      expect(meJson.guilds).toHaveLength(100);
+      expect(meJson.guilds[99].id).toBe('guild-100');
+
+      const createRes = await eventsPost(
+        jsonRequest(
+          'http://localhost:3000/api/events',
+          'POST',
+          {
+            title: 'Guild 100 Event',
+            mode: 'dateOnly',
+            searchStart: '2026-08-01',
+            searchEnd: '2026-08-05',
+            durationMode: 'fixed',
+            durationValue: 1,
+            discordGuildId: 'guild-100',
+            restrictToGuild: true,
+          },
+          sessionCookie!
+        )
+      );
+      expect(createRes.status).toBe(201);
+      const { eventId } = await createRes.json();
+
+      const getRes = await eventGet(
+        new Request(`http://localhost:3000/api/events/${eventId}`, {
+          headers: { cookie: sessionCookie! },
+        }),
+        { params: Promise.resolve({ id: eventId }) }
+      );
+      expect(getRes.status).toBe(200);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

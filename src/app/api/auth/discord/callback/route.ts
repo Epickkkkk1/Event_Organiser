@@ -2,8 +2,10 @@ import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
 import {
   createSessionCookieValue,
+  filterAllowedGuilds,
   isDiscordOAuthConfigured,
   isGuildAllowedByApp,
+  isSecureRequest,
   OAUTH_STATE_COOKIE_NAME,
   sanitizeNextPath,
 } from '@/lib/server/auth';
@@ -58,6 +60,7 @@ function safeTimingEqual(a: string, b: string): boolean {
 
 export async function GET(req: Request) {
   const reqUrl = new URL(req.url);
+  const secure = isSecureRequest(req);
 
   const redirectAndClearState = (targetPath: string) => {
     const res = NextResponse.redirect(new URL(targetPath, reqUrl.origin));
@@ -65,7 +68,7 @@ export async function GET(req: Request) {
       httpOnly: true,
       sameSite: 'lax',
       path: '/',
-      secure: process.env.NODE_ENV === 'production',
+      secure,
       maxAge: 0,
     });
     return res;
@@ -123,11 +126,14 @@ export async function GET(req: Request) {
     });
 
     if (!tokenRes.ok) {
+      const detail = await tokenRes.text().catch(() => '');
+      console.error('Discord OAuth token exchange failed:', tokenRes.status, detail.slice(0, 300));
       return redirectAndClearState('/account?error=oauth_token_failed');
     }
 
     const tokenData = (await tokenRes.json()) as { access_token?: string };
     if (!tokenData.access_token) {
+      console.error('Discord OAuth token response missing access_token');
       return redirectAndClearState('/account?error=oauth_token_failed');
     }
 
@@ -141,6 +147,7 @@ export async function GET(req: Request) {
     ]);
 
     if (!userRes.ok || !guildsRes.ok) {
+      console.error('Discord OAuth profile/guilds fetch failed:', userRes.status, guildsRes.status);
       return redirectAndClearState('/account?error=oauth_profile_failed');
     }
 
@@ -164,6 +171,7 @@ export async function GET(req: Request) {
       return redirectAndClearState('/account?error=guild_not_allowed');
     }
 
+    const allowedGuilds = filterAllowedGuilds(guilds);
     const avatarUrl = buildDiscordAvatarUrl(discordUser);
     const repo = await getRepo();
     await repo.upsertUser({
@@ -171,17 +179,18 @@ export async function GET(req: Request) {
       username: discordUser.username,
       global_name: discordUser.global_name ?? null,
       avatar_url: avatarUrl,
+      guilds_json: JSON.stringify(allowedGuilds),
       updated_at: Date.now(),
     });
 
     const signedSession = createSessionCookieValue({
       userId: discordUser.id,
-      guilds,
+      guilds: [],
       exp: Date.now() + SESSION_COOKIE_TTL_SECONDS * 1000,
     });
 
     const res = redirectAndClearState(safeNext);
-    setSessionCookie(res, signedSession);
+    setSessionCookie(res, signedSession, secure);
     return res;
   } catch (err) {
     console.error('Discord OAuth callback error:', err);

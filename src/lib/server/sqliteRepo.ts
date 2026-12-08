@@ -300,15 +300,17 @@ const sqliteRepo: EventRepository = {
     const now = user.updated_at ?? Date.now();
     const createdAt = user.created_at ?? now;
     const hasDefaultColor = user.default_color !== undefined;
+    const hasGuildsJson = user.guilds_json !== undefined;
 
     db.prepare(
-      `INSERT INTO users (id, username, global_name, avatar_url, default_color, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)
+      `INSERT INTO users (id, username, global_name, avatar_url, default_color, guilds_json, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)
        ON CONFLICT(id) DO UPDATE SET
          username = excluded.username,
          global_name = excluded.global_name,
          avatar_url = excluded.avatar_url,
          default_color = CASE WHEN ? THEN excluded.default_color ELSE users.default_color END,
+         guilds_json = CASE WHEN ? THEN excluded.guilds_json ELSE users.guilds_json END,
          updated_at = excluded.updated_at`
     ).run(
       user.id,
@@ -316,9 +318,11 @@ const sqliteRepo: EventRepository = {
       user.global_name,
       user.avatar_url,
       user.default_color ?? null,
+      user.guilds_json ?? '[]',
       createdAt,
       now,
-      hasDefaultColor ? 1 : 0
+      hasDefaultColor ? 1 : 0,
+      hasGuildsJson ? 1 : 0
     );
 
     return toPlain(db.prepare('SELECT * FROM users WHERE id = ?').get(user.id) as unknown as UserRow | undefined)!;

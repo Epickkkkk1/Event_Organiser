@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS users (
   global_name TEXT,
   avatar_url TEXT,
   default_color TEXT,
+  guilds_json TEXT NOT NULL DEFAULT '[]',
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -97,7 +98,7 @@ CREATE INDEX IF NOT EXISTS idx_rules_participant ON recurring_rules(participant_
 
 function ensureColumns(
   db: DatabaseSync,
-  table: 'events' | 'participants',
+  table: 'users' | 'events' | 'participants',
   columns: Array<{ name: string; definition: string }>
 ): void {
   const existing = new Set(
@@ -135,6 +136,9 @@ export function getDb(): DatabaseSync {
   db.exec(SCHEMA_SQL);
 
   // Migrate existing SQLite databases idempotently before creating column-dependent indexes
+  ensureColumns(db, 'users', [
+    { name: 'guilds_json', definition: "TEXT NOT NULL DEFAULT '[]'" },
+  ]);
   ensureColumns(db, 'events', [
     { name: 'host_user_id', definition: 'TEXT' },
     { name: 'discord_guild_id', definition: 'TEXT' },
