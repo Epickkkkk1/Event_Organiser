@@ -208,6 +208,11 @@ const sqliteRepo: EventRepository = {
     );
   },
 
+  async deleteEvent(eventId) {
+    const db = getDb();
+    db.prepare('DELETE FROM events WHERE id = ?').run(eventId);
+  },
+
   async insertParticipant(row) {
     const db = getDb();
     db.prepare(

@@ -26,6 +26,7 @@ import {
   verifyParticipantToken,
   type SessionPayload,
 } from './auth';
+import { deleteScheduledEvent, isDiscordBotConfigured } from './discordApi';
 import type {
   EventRepository,
   EventRow,
@@ -1006,4 +1007,27 @@ export async function removeParticipant(
   await repo.deleteParticipant(eventId, participantId, Date.now());
   await repo.notifyEventUpdated(eventId);
   return (await getSanitizedEvent(eventId, viewerAuth))!;
+}
+
+export async function deleteEvent(
+  eventId: string,
+  auth: string | null | undefined | ViewerAuth
+): Promise<void> {
+  const viewerAuth = normalizeViewerAuth(auth);
+  const repo = await getRepo();
+  const rawEvent = await repo.getEventById(eventId);
+  if (!rawEvent) throw new ServiceError(404, 'EVENT_NOT_FOUND');
+  if (!isAuthorizedHost(rawEvent, viewerAuth)) {
+    throw new ServiceError(403, 'FORBIDDEN_HOST');
+  }
+
+  if (rawEvent.discord_guild_id && rawEvent.discord_scheduled_event_id && isDiscordBotConfigured()) {
+    try {
+      await deleteScheduledEvent(rawEvent.discord_guild_id, rawEvent.discord_scheduled_event_id);
+    } catch (err) {
+      console.warn('Best-effort Discord scheduled event deletion failed:', err);
+    }
+  }
+
+  await repo.deleteEvent(eventId);
 }

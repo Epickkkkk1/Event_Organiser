@@ -128,6 +128,7 @@ export interface EventRepository {
     confirmedJson: string | null,
     updatedAt: number
   ): Promise<void>;
+  deleteEvent(eventId: string): Promise<void>;
   insertParticipant(row: ParticipantRow): Promise<void>;
   updateParticipantTokens(participantId: string, editTokensJson: string): Promise<void>;
   updateParticipantAndRules(

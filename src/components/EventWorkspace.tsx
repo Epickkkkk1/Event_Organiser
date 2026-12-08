@@ -2,6 +2,7 @@
 
 import { ArrowLeft } from 'lucide-react';
 import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
@@ -51,6 +52,7 @@ export function EventWorkspace({
   initialData,
   initialErrorCode = null,
 }: EventWorkspaceProps) {
+  const router = useRouter();
   const { lang, t } = useAppPreferences();
   const { user, loading: authLoading } = useAuth();
 
@@ -490,6 +492,24 @@ export function EventWorkspace({
       setPreviewMatchId(null);
       setShowEditModal(false);
       showToast(t('toastUpdatedEvent'), 'success');
+    } catch {
+      showToast(t('toastActionFailed'), 'warning');
+    }
+  };
+
+  const handleDeleteEvent = async () => {
+    try {
+      const res = await fetch(`/api/events/${eventId}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        showToast(t('toastActionFailed'), 'warning');
+        return;
+      }
+      setShowEditModal(false);
+      showToast(t('toastDeletedEvent'), 'success');
+      router.push('/');
     } catch {
       showToast(t('toastActionFailed'), 'warning');
     }
@@ -1159,6 +1179,7 @@ export function EventWorkspace({
           event={data.event}
           onClose={() => setShowEditModal(false)}
           onSave={handleSaveEventEdits}
+          onDelete={handleDeleteEvent}
           onToast={showToast}
         />
       )}

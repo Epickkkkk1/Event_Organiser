@@ -226,6 +226,12 @@ const supabaseRepo: EventRepository = {
     if (error) throw new Error(`Supabase updateEventConfirmed failed: ${error.message}`);
   },
 
+  async deleteEvent(eventId) {
+    const sb = getAdminClient();
+    const { error } = await sb.from('events').delete().eq('id', eventId);
+    if (error) throw new Error(`Supabase deleteEvent failed: ${error.message}`);
+  },
+
   async insertParticipant(row) {
     const sb = getAdminClient();
     const { error } = await sb.from('participants').insert(row);

@@ -383,3 +383,14 @@ export async function postConfirmedAnnouncement(params: {
     channelId: res.channel_id || channelId,
   };
 }
+
+/** Best-effort deletion of a native Discord Guild Scheduled Event. */
+export async function deleteScheduledEvent(
+  guildId: string,
+  scheduledEventId: string
+): Promise<void> {
+  await discordBotRequest<unknown>(
+    `/guilds/${encodeURIComponent(guildId)}/scheduled-events/${encodeURIComponent(scheduledEventId)}`,
+    { method: 'DELETE' }
+  );
+}
