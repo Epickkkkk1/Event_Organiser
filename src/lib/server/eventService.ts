@@ -109,6 +109,10 @@ export async function createEvent(input: {
     id: eventId,
     host_token_hash: sha256(hostToken),
     host_participant_id: hostParticipantId,
+    host_user_id: null,
+    discord_guild_id: null,
+    discord_guild_name: null,
+    restrict_to_guild: 0,
     title,
     mode,
     status: 'polling',
@@ -137,6 +141,8 @@ export async function createEvent(input: {
     pin_hash: null,
     edit_tokens_json: JSON.stringify([sha256(participantToken)]),
     manual_busy_json: '[]',
+    discord_user_id: null,
+    avatar_url: null,
     created_at: now,
   };
 
@@ -184,6 +190,10 @@ export async function getSanitizedEvent(
     id: rawEvent.id,
     hostParticipantId: rawEvent.host_participant_id,
     hostName: hostParticipant ? hostParticipant.name : 'Host',
+    hostUserId: rawEvent.host_user_id ?? null,
+    discordGuildId: rawEvent.discord_guild_id ?? null,
+    discordGuildName: rawEvent.discord_guild_name ?? null,
+    restrictToGuild: rawEvent.restrict_to_guild === 1,
     title: rawEvent.title,
     mode: rawEvent.mode,
     status: rawEvent.status,
@@ -229,6 +239,8 @@ export async function getSanitizedEvent(
       hasPin: !!p.pin_hash,
       manualBusy: safeParseJson<string[]>(p.manual_busy_json, []),
       recurringRules,
+      discordUserId: p.discord_user_id ?? null,
+      avatarUrl: p.avatar_url ?? null,
       createdAt: p.created_at,
     };
   });
@@ -410,6 +422,8 @@ export async function addParticipant(
     pin_hash: pinTrimmed ? sha256(pinTrimmed) : null,
     edit_tokens_json: JSON.stringify([sha256(participantToken)]),
     manual_busy_json: '[]',
+    discord_user_id: null,
+    avatar_url: null,
     created_at: now,
   });
 

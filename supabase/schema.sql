@@ -1,10 +1,38 @@
 -- SyncSlot Supabase PostgreSQL & Realtime Schema
 -- Run this entire script once in the Supabase SQL Editor.
 
+CREATE TABLE IF NOT EXISTS public.users (
+  id TEXT PRIMARY KEY,
+  username TEXT NOT NULL,
+  global_name TEXT,
+  avatar_url TEXT,
+  default_color TEXT,
+  created_at BIGINT NOT NULL,
+  updated_at BIGINT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS public.user_routines (
+  id TEXT PRIMARY KEY,
+  user_id TEXT NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+  label TEXT NOT NULL DEFAULT '',
+  days_json TEXT NOT NULL,
+  start_min INTEGER NOT NULL DEFAULT 540,
+  end_min INTEGER NOT NULL DEFAULT 1080,
+  is_public_label INTEGER NOT NULL DEFAULT 0,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at BIGINT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_routines_user ON public.user_routines(user_id);
+
 CREATE TABLE IF NOT EXISTS public.events (
   id TEXT PRIMARY KEY,
   host_token_hash TEXT NOT NULL,
   host_participant_id TEXT NOT NULL,
+  host_user_id TEXT,
+  discord_guild_id TEXT,
+  discord_guild_name TEXT,
+  restrict_to_guild INTEGER NOT NULL DEFAULT 0,
   title TEXT NOT NULL,
   mode TEXT NOT NULL CHECK (mode IN ('dateOnly', 'timeSlot')),
   status TEXT NOT NULL DEFAULT 'polling' CHECK (status IN ('polling', 'confirmed')),
@@ -23,6 +51,11 @@ CREATE TABLE IF NOT EXISTS public.events (
   updated_at BIGINT NOT NULL
 );
 
+ALTER TABLE public.events ADD COLUMN IF NOT EXISTS host_user_id TEXT;
+ALTER TABLE public.events ADD COLUMN IF NOT EXISTS discord_guild_id TEXT;
+ALTER TABLE public.events ADD COLUMN IF NOT EXISTS discord_guild_name TEXT;
+ALTER TABLE public.events ADD COLUMN IF NOT EXISTS restrict_to_guild INTEGER NOT NULL DEFAULT 0;
+
 CREATE TABLE IF NOT EXISTS public.participants (
   id TEXT PRIMARY KEY,
   event_id TEXT NOT NULL REFERENCES public.events(id) ON DELETE CASCADE,
@@ -33,10 +66,18 @@ CREATE TABLE IF NOT EXISTS public.participants (
   pin_hash TEXT,
   edit_tokens_json TEXT NOT NULL DEFAULT '[]',
   manual_busy_json TEXT NOT NULL DEFAULT '[]',
+  discord_user_id TEXT,
+  avatar_url TEXT,
   created_at BIGINT NOT NULL
 );
 
+ALTER TABLE public.participants ADD COLUMN IF NOT EXISTS discord_user_id TEXT;
+ALTER TABLE public.participants ADD COLUMN IF NOT EXISTS avatar_url TEXT;
+
 CREATE INDEX IF NOT EXISTS idx_participants_event ON public.participants(event_id);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_participants_event_discord
+  ON public.participants(event_id, discord_user_id)
+  WHERE discord_user_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS public.recurring_rules (
   id TEXT PRIMARY KEY,
@@ -59,8 +100,10 @@ CREATE TABLE IF NOT EXISTS public.event_signals (
 );
 
 -- Enable Row Level Security (RLS) on all tables.
--- events, participants, and recurring_rules have NO anon policies so direct client
+-- users, user_routines, events, participants, and recurring_rules have NO anon policies so direct client
 -- access is completely blocked (only the Next.js server uses SUPABASE_SERVICE_ROLE_KEY).
+ALTER TABLE public.users ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.user_routines ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.participants ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.recurring_rules ENABLE ROW LEVEL SECURITY;

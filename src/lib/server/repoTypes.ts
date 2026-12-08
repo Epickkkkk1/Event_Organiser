@@ -1,9 +1,35 @@
 import type { DurationMode, EventMode, EventStatus, ParticipantStatus, ViewMode } from '../types';
 
+export interface UserRow {
+  id: string;
+  username: string;
+  global_name: string | null;
+  avatar_url: string | null;
+  default_color: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+export interface UserRoutineRow {
+  id: string;
+  user_id: string;
+  label: string;
+  days_json: string;
+  start_min: number;
+  end_min: number;
+  is_public_label: number;
+  enabled: number;
+  created_at: number;
+}
+
 export interface EventRow {
   id: string;
   host_token_hash: string;
   host_participant_id: string;
+  host_user_id: string | null;
+  discord_guild_id: string | null;
+  discord_guild_name: string | null;
+  restrict_to_guild: number;
   title: string;
   mode: EventMode;
   status: EventStatus;
@@ -32,6 +58,8 @@ export interface ParticipantRow {
   pin_hash: string | null;
   edit_tokens_json: string;
   manual_busy_json: string;
+  discord_user_id: string | null;
+  avatar_url: string | null;
   created_at: number;
 }
 
@@ -53,6 +81,7 @@ export interface EventRepository {
   getEventById(eventId: string): Promise<EventRow | undefined>;
   getParticipantsByEventId(eventId: string): Promise<ParticipantRow[]>;
   getParticipantById(eventId: string, participantId: string): Promise<ParticipantRow | undefined>;
+  getParticipantByDiscordUser(eventId: string, discordUserId: string): Promise<ParticipantRow | undefined>;
   getRulesByParticipantIds(participantIds: string[]): Promise<RuleRow[]>;
   countParticipants(eventId: string): Promise<number>;
   updateEventRow(
@@ -69,6 +98,9 @@ export interface EventRepository {
       duration_value: number;
       deadline: string | null;
       view_mode_override: ViewMode | null;
+      discord_guild_id?: string | null;
+      discord_guild_name?: string | null;
+      restrict_to_guild?: number;
       updated_at: number;
     }
   ): Promise<void>;
@@ -95,4 +127,19 @@ export interface EventRepository {
   ): Promise<void>;
   deleteParticipant(eventId: string, participantId: string, updatedAt: number): Promise<void>;
   notifyEventUpdated(eventId: string): Promise<void>;
+
+  upsertUser(user: {
+    id: string;
+    username: string;
+    global_name: string | null;
+    avatar_url: string | null;
+    default_color?: string | null;
+    created_at?: number;
+    updated_at?: number;
+  }): Promise<UserRow>;
+  getUserById(userId: string): Promise<UserRow | undefined>;
+  updateUserDefaultColor(userId: string, defaultColor: string | null, updatedAt?: number): Promise<void>;
+  getUserRoutines(userId: string): Promise<UserRoutineRow[]>;
+  replaceUserRoutines(userId: string, routines: UserRoutineRow[]): Promise<UserRoutineRow[]>;
+  listEventsForUser(userId: string, guildIds: string[]): Promise<EventRow[]>;
 }

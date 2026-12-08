@@ -1,4 +1,17 @@
 import crypto from 'node:crypto';
+import { cookies } from 'next/headers';
+import type { DiscordGuildSummary } from '../types';
+
+export const SESSION_COOKIE_NAME = 'syncslot_session';
+
+const DEV_INSECURE_SESSION_SECRET = 'dev-insecure-session-secret-change-me';
+const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+export interface SessionPayload {
+  userId: string;
+  guilds: DiscordGuildSummary[];
+  exp: number;
+}
 
 export function sha256(input: string): string {
   return crypto.createHash('sha256').update(input).digest('hex');
@@ -26,4 +39,139 @@ export function verifyParticipantToken(editTokensJson: string, rawToken: string 
   if (!rawToken) return false;
   const target = sha256(rawToken);
   return parseTokenHashes(editTokensJson).includes(target);
+}
+
+function getSessionSecret(): string {
+  const configured = process.env.SESSION_SECRET;
+  if (configured && configured.length > 0) {
+    return configured;
+  }
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('SESSION_SECRET environment variable must be set in production');
+  }
+  return DEV_INSECURE_SESSION_SECRET;
+}
+
+function signEncodedPayload(encodedPayload: string, secret: string): Buffer {
+  return crypto.createHmac('sha256', secret).update(encodedPayload).digest();
+}
+
+export function createSessionCookieValue(
+  payload: Omit<SessionPayload, 'exp'> & { exp?: number }
+): string {
+  const secret = getSessionSecret();
+  const fullPayload: SessionPayload = {
+    userId: payload.userId,
+    guilds: payload.guilds,
+    exp: payload.exp ?? Date.now() + DEFAULT_SESSION_TTL_MS,
+  };
+  const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const sig = signEncodedPayload(encoded, secret).toString('base64url');
+  return `${encoded}.${sig}`;
+}
+
+function isValidGuildSummary(item: unknown): item is DiscordGuildSummary {
+  if (!item || typeof item !== 'object') return false;
+  const g = item as Record<string, unknown>;
+  return (
+    typeof g.id === 'string' &&
+    g.id.length > 0 &&
+    typeof g.name === 'string' &&
+    (g.icon === null || g.icon === undefined || typeof g.icon === 'string') &&
+    typeof g.permissions === 'string'
+  );
+}
+
+export function parseSessionCookieValue(value: string | null | undefined): SessionPayload | null {
+  if (!value || typeof value !== 'string') return null;
+  const dotIdx = value.indexOf('.');
+  if (dotIdx <= 0 || dotIdx === value.length - 1) return null;
+
+  const encoded = value.slice(0, dotIdx);
+  const sigPart = value.slice(dotIdx + 1);
+  if (!encoded || !sigPart || sigPart.includes('.')) return null;
+
+  const secret = getSessionSecret();
+  const expectedSig = signEncodedPayload(encoded, secret);
+  const providedSig = Buffer.from(sigPart, 'base64url');
+
+  if (providedSig.length !== expectedSig.length) return null;
+  if (!crypto.timingSafeEqual(providedSig, expectedSig)) return null;
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Partial<SessionPayload>;
+    if (
+      typeof parsed.userId !== 'string' ||
+      parsed.userId.length === 0 ||
+      !Array.isArray(parsed.guilds) ||
+      typeof parsed.exp !== 'number' ||
+      !Number.isFinite(parsed.exp) ||
+      parsed.exp <= Date.now()
+    ) {
+      return null;
+    }
+    const guilds: DiscordGuildSummary[] = parsed.guilds.filter(isValidGuildSummary).map((g) => ({
+      id: g.id,
+      name: g.name,
+      icon: g.icon ?? null,
+      permissions: g.permissions,
+    }));
+    return {
+      userId: parsed.userId,
+      guilds,
+      exp: parsed.exp,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function getSessionFromRequest(req: Request): SessionPayload | null {
+  const cookieHeader = req.headers.get('cookie');
+  if (!cookieHeader) return null;
+
+  const pairs = cookieHeader.split(';');
+  for (const pair of pairs) {
+    const eqIdx = pair.indexOf('=');
+    if (eqIdx === -1) continue;
+    const name = pair.slice(0, eqIdx).trim();
+    if (name !== SESSION_COOKIE_NAME) continue;
+    let rawValue = pair.slice(eqIdx + 1).trim();
+    try {
+      rawValue = decodeURIComponent(rawValue);
+    } catch {
+      // keep rawValue if not URL-encoded
+    }
+    return parseSessionCookieValue(rawValue);
+  }
+  return null;
+}
+
+export async function getSessionFromCookies(): Promise<SessionPayload | null> {
+  const cookieStore = await cookies();
+  const value = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  return parseSessionCookieValue(value);
+}
+
+export function isDiscordOAuthConfigured(): boolean {
+  return Boolean(process.env.DISCORD_CLIENT_ID?.trim() && process.env.DISCORD_CLIENT_SECRET?.trim());
+}
+
+export function isDevAuthEnabled(): boolean {
+  if (process.env.NODE_ENV === 'production') return false;
+  if (process.env.ENABLE_DEV_AUTH === 'false') return false;
+  if (process.env.ENABLE_DEV_AUTH === 'true') return true;
+  return !isDiscordOAuthConfigured();
+}
+
+export function isGuildAllowedByApp(userGuildIds: string[]): boolean {
+  const raw = process.env.DISCORD_ALLOWED_GUILD_IDS;
+  if (!raw || !raw.trim()) return true;
+  const allowed = raw
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  if (allowed.length === 0) return true;
+  const userSet = new Set(userGuildIds);
+  return allowed.some((id) => userSet.has(id));
 }

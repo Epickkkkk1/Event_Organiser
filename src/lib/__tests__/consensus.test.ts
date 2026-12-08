@@ -23,6 +23,10 @@ describe('Consensus & Validation Logic', () => {
       id: 'ev1',
       hostParticipantId: 'alex',
       hostName: 'Alex',
+      hostUserId: null,
+      discordGuildId: null,
+      discordGuildName: null,
+      restrictToGuild: false,
       title: 'Kyoto Trip',
       mode: 'dateOnly',
       status: 'polling',
@@ -52,6 +56,8 @@ describe('Consensus & Validation Logic', () => {
         hasPin: false,
         manualBusy: ['2026-05-01'],
         recurringRules: [],
+        discordUserId: null,
+        avatarUrl: null,
         createdAt: 1,
       },
       {
@@ -75,6 +81,8 @@ describe('Consensus & Validation Logic', () => {
             exceptions: [],
           },
         ],
+        discordUserId: null,
+        avatarUrl: null,
         createdAt: 2,
       },
       {
@@ -87,6 +95,8 @@ describe('Consensus & Validation Logic', () => {
         hasPin: false,
         manualBusy: ['2026-05-03', '2026-05-04', '2026-05-05'],
         recurringRules: [],
+        discordUserId: null,
+        avatarUrl: null,
         createdAt: 3,
       },
     ];
@@ -106,6 +116,10 @@ describe('Consensus & Validation Logic', () => {
       id: 'ev2',
       hostParticipantId: 'alex',
       hostName: 'Alex',
+      hostUserId: null,
+      discordGuildId: null,
+      discordGuildName: null,
+      restrictToGuild: false,
       title: 'Game Night',
       mode: 'timeSlot',
       status: 'polling',
@@ -156,6 +170,8 @@ describe('Consensus & Validation Logic', () => {
             exceptions: expandSlotsRange('2026-05-12', 1080, 1200), // Free on Tue May 12
           },
         ],
+        discordUserId: null,
+        avatarUrl: null,
         createdAt: 1,
       },
     ];
