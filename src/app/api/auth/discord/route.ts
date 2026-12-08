@@ -1,25 +1,13 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { isDiscordOAuthConfigured } from '@/lib/server/auth';
+import {
+  isDiscordOAuthConfigured,
+  OAUTH_STATE_COOKIE_NAME,
+  sanitizeNextPath,
+} from '@/lib/server/auth';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
-
-export const OAUTH_STATE_COOKIE_NAME = 'syncslot_oauth_state';
-
-export function sanitizeNextPath(raw: string | null | undefined): string {
-  if (!raw || typeof raw !== 'string') return '/';
-  const trimmed = raw.trim();
-  if (
-    !trimmed.startsWith('/') ||
-    trimmed.startsWith('//') ||
-    trimmed.startsWith('/\\') ||
-    /[\r\n]/.test(trimmed)
-  ) {
-    return '/';
-  }
-  return trimmed;
-}
 
 export async function GET(req: Request) {
   const reqUrl = new URL(req.url);

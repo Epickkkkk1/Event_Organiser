@@ -4,7 +4,7 @@ import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { POST as devLoginPost } from '@/app/api/auth/dev-login/route';
 import { GET as discordCallbackGet } from '@/app/api/auth/discord/callback/route';
-import { GET as discordStartGet, OAUTH_STATE_COOKIE_NAME } from '@/app/api/auth/discord/route';
+import { GET as discordStartGet } from '@/app/api/auth/discord/route';
 import { POST as logoutPost } from '@/app/api/auth/logout/route';
 import { GET as authMeGet, PATCH as authMePatch } from '@/app/api/auth/me/route';
 import { POST as confirmPost } from '@/app/api/events/[id]/confirm/route';
@@ -19,6 +19,7 @@ import { POST as unlockPost } from '@/app/api/events/[id]/unlock/route';
 import { GET as eventsGet, POST as eventsPost } from '@/app/api/events/route';
 import { GET as routinesGet, PUT as routinesPut } from '@/app/api/me/routines/route';
 import {
+  OAUTH_STATE_COOKIE_NAME,
   SESSION_COOKIE_NAME,
   createSessionCookieValue,
   isGuildAllowedByApp,

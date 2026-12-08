@@ -4,6 +4,8 @@ import {
   createSessionCookieValue,
   isDiscordOAuthConfigured,
   isGuildAllowedByApp,
+  OAUTH_STATE_COOKIE_NAME,
+  sanitizeNextPath,
 } from '@/lib/server/auth';
 import { getRepo } from '@/lib/server/eventService';
 import {
@@ -12,7 +14,6 @@ import {
   setSessionCookie,
 } from '@/lib/server/http';
 import type { DiscordGuildSummary } from '@/lib/types';
-import { OAUTH_STATE_COOKIE_NAME, sanitizeNextPath } from '../route';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';

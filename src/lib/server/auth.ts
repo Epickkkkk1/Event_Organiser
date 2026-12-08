@@ -3,6 +3,21 @@ import { cookies } from 'next/headers';
 import type { DiscordGuildSummary } from '../types';
 
 export const SESSION_COOKIE_NAME = 'syncslot_session';
+export const OAUTH_STATE_COOKIE_NAME = 'syncslot_oauth_state';
+
+export function sanitizeNextPath(raw: string | null | undefined): string {
+  if (!raw || typeof raw !== 'string') return '/';
+  const trimmed = raw.trim();
+  if (
+    !trimmed.startsWith('/') ||
+    trimmed.startsWith('//') ||
+    trimmed.startsWith('/\\') ||
+    /[\r\n]/.test(trimmed)
+  ) {
+    return '/';
+  }
+  return trimmed;
+}
 
 const DEV_INSECURE_SESSION_SECRET = 'dev-insecure-session-secret-change-me';
 const DEFAULT_SESSION_TTL_MS = 30 * 24 * 60 * 60 * 1000;
