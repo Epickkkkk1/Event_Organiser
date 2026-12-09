@@ -1,6 +1,6 @@
 'use client';
 
-import { Hash, Lock, Plus, Send, Server } from 'lucide-react';
+import { CalendarDays, Clock, Hash, Lock, Plus, Send, Server } from 'lucide-react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -23,7 +23,7 @@ import { PRESET_COLORS } from '@/lib/colors';
 import { validateEventDatesAndDuration } from '@/lib/consensus';
 import { addDays, diffDays, formatMinutes, getTodayDateStr } from '@/lib/dates';
 import type { DiscordGuildChannels, DiscordGuildsResponse } from '@/lib/discordFormat';
-import type { DurationMode } from '@/lib/types';
+import type { DurationMode, EventMode } from '@/lib/types';
 
 const INPUT_CLASS =
   'min-h-[42px] w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 placeholder:text-slate-400 focus:border-brand-700 focus:outline-none dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:placeholder:text-slate-500 dark:focus:border-teal-500';
@@ -37,7 +37,7 @@ export function CreateEventForm() {
   const { user, guilds, loading: authLoading } = useAuth();
 
   const today = getTodayDateStr();
-  const mode = 'timeSlot' as const;
+  const [mode, setMode] = useState<EventMode>('timeSlot');
   const [title, setTitle] = useState('');
   const hostColor = user?.defaultColor || PRESET_COLORS[0];
   const [discordGuildId, setDiscordGuildId] = useState('');
@@ -92,6 +92,22 @@ export function CreateEventForm() {
   const maxDays = Math.max(1, diffDays(searchStart, searchEnd) + 1);
   const maxHalfHours = Math.floor((dayEndMin - dayStartMin) / 30);
 
+  const handleModeChange = (nextMode: EventMode) => {
+    setMode(nextMode);
+    setErrorMsg('');
+    if (nextMode === 'dateOnly') {
+      setSearchEnd(addDays(searchStart, 20));
+      setDurationMode('fixed');
+      setDurationValue(3);
+    } else {
+      setSearchEnd(addDays(searchStart, 6));
+      setDurationValue(4);
+      if (maxHalfHours < 1) {
+        setDurationMode('flexible');
+      }
+    }
+  };
+
   const handleSearchStartChange = (val: string) => {
     setSearchStart(val);
     if (val && searchEnd < val) {
@@ -100,10 +116,18 @@ export function CreateEventForm() {
     if (val && deadline && deadline.slice(0, 10) > val) {
       setDeadline(`${val}T23:59`);
     }
+    if (mode === 'dateOnly' && val && searchEnd >= val) {
+      const span = Math.max(1, diffDays(val, searchEnd) + 1);
+      if (durationValue > span) setDurationValue(span);
+    }
   };
 
   const handleSearchEndChange = (val: string) => {
     setSearchEnd(val);
+    if (mode === 'dateOnly' && searchStart && val >= searchStart) {
+      const span = Math.max(1, diffDays(searchStart, val) + 1);
+      if (durationValue > span) setDurationValue(span);
+    }
   };
 
   const handleDayStartChange = (nextStart: number) => {
@@ -149,6 +173,13 @@ export function CreateEventForm() {
     if (!user) return;
     setErrorMsg('');
 
+    const effectiveDurationValue =
+      durationMode === 'fixed'
+        ? mode === 'dateOnly'
+          ? Math.min(durationValue, maxDays)
+          : Math.min(durationValue, Math.max(1, maxHalfHours))
+        : durationValue;
+
     const validation = validateEventDatesAndDuration({
       mode,
       searchStart,
@@ -156,7 +187,7 @@ export function CreateEventForm() {
       dayStartMin,
       dayEndMin,
       durationMode,
-      durationValue,
+      durationValue: effectiveDurationValue,
       deadline: deadline || null,
     });
 
@@ -188,7 +219,7 @@ export function CreateEventForm() {
           dayStartMin,
           dayEndMin,
           durationMode,
-          durationValue,
+          durationValue: effectiveDurationValue,
           location,
           description,
           deadline: deadline || null,
@@ -272,6 +303,64 @@ export function CreateEventForm() {
             bodyClassName="space-y-5"
             title={lang === 'zh' ? '活動基本資訊' : 'Event Details'}
           >
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <button
+                type="button"
+                onClick={() => handleModeChange('timeSlot')}
+                aria-pressed={mode === 'timeSlot'}
+                className={cx(
+                  'rounded-xl border p-3.5 text-left transition-colors cursor-pointer',
+                  mode === 'timeSlot'
+                    ? 'border-brand-700 bg-brand-50/80 ring-1 ring-brand-700 dark:border-teal-500 dark:bg-teal-950/50 dark:ring-teal-500'
+                    : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 hover:bg-slate-100/80 dark:border-[#242e3d] dark:bg-[#131922] dark:hover:border-[#2c384a] dark:hover:bg-[#1a222e]'
+                )}
+              >
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <Clock
+                    className={cx(
+                      'h-4 w-4 shrink-0',
+                      mode === 'timeSlot'
+                        ? 'text-brand-700 dark:text-teal-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span>{t('modeTimeSlot')}</span>
+                </div>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                  {t('modeTimeSlotDesc')}
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => handleModeChange('dateOnly')}
+                aria-pressed={mode === 'dateOnly'}
+                className={cx(
+                  'rounded-xl border p-3.5 text-left transition-colors cursor-pointer',
+                  mode === 'dateOnly'
+                    ? 'border-brand-700 bg-brand-50/80 ring-1 ring-brand-700 dark:border-teal-500 dark:bg-teal-950/50 dark:ring-teal-500'
+                    : 'border-slate-200 bg-slate-50/70 hover:border-slate-300 hover:bg-slate-100/80 dark:border-[#242e3d] dark:bg-[#131922] dark:hover:border-[#2c384a] dark:hover:bg-[#1a222e]'
+                )}
+              >
+                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                  <CalendarDays
+                    className={cx(
+                      'h-4 w-4 shrink-0',
+                      mode === 'dateOnly'
+                        ? 'text-brand-700 dark:text-teal-400'
+                        : 'text-slate-500 dark:text-slate-400'
+                    )}
+                    aria-hidden="true"
+                  />
+                  <span>{t('modeDateOnly')}</span>
+                </div>
+                <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+                  {t('modeDateOnlyDesc')}
+                </p>
+              </button>
+            </div>
+
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
               <label className="block space-y-1.5">
                 <span className={LABEL_CLASS}>{t('eventNameLabel')}</span>
@@ -480,37 +569,39 @@ export function CreateEventForm() {
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
-              <label className="block space-y-1.5">
-                <span className={LABEL_CLASS}>{t('dailyStartLabel')}</span>
-                <select
-                  value={dayStartMin}
-                  onChange={(e) => handleDayStartChange(Number(e.target.value))}
-                  className={INPUT_CLASS}
-                >
-                  {timeOptions(0, 1425, 15).map((m) => (
-                    <option key={m} value={m}>
-                      {formatMinutes(m)}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            {mode === 'timeSlot' && (
+              <div className="grid grid-cols-2 gap-3">
+                <label className="block space-y-1.5">
+                  <span className={LABEL_CLASS}>{t('dailyStartLabel')}</span>
+                  <select
+                    value={dayStartMin}
+                    onChange={(e) => handleDayStartChange(Number(e.target.value))}
+                    className={INPUT_CLASS}
+                  >
+                    {timeOptions(0, 1425, 15).map((m) => (
+                      <option key={m} value={m}>
+                        {formatMinutes(m)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
 
-              <label className="block space-y-1.5">
-                <span className={LABEL_CLASS}>{t('dailyEndLabel')}</span>
-                <select
-                  value={dayEndMin}
-                  onChange={(e) => handleDayEndChange(Number(e.target.value))}
-                  className={INPUT_CLASS}
-                >
-                  {timeOptions(15, 1440, 15).map((m) => (
-                    <option key={m} value={m}>
-                      {formatMinutes(m)}
-                    </option>
-                  ))}
-                </select>
-              </label>
-            </div>
+                <label className="block space-y-1.5">
+                  <span className={LABEL_CLASS}>{t('dailyEndLabel')}</span>
+                  <select
+                    value={dayEndMin}
+                    onChange={(e) => handleDayEndChange(Number(e.target.value))}
+                    className={INPUT_CLASS}
+                  >
+                    {timeOptions(15, 1440, 15).map((m) => (
+                      <option key={m} value={m}>
+                        {formatMinutes(m)}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+            )}
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block space-y-1.5">
@@ -522,31 +613,51 @@ export function CreateEventForm() {
                   }
                   className={INPUT_CLASS}
                 >
-                  <option value="fixed" disabled={maxHalfHours < 1}>
+                  <option value="fixed" disabled={mode === 'timeSlot' && maxHalfHours < 1}>
                     {t('targetDurationOption')}
                   </option>
                   <option value="flexible">{t('flexibleOption')}</option>
                 </select>
               </label>
 
-              {durationMode === 'fixed' && maxHalfHours >= 1 && (
+              {durationMode === 'fixed' && (mode === 'dateOnly' || maxHalfHours >= 1) && (
                 <label className="block space-y-1.5">
-                  <span className={LABEL_CLASS}>{t('targetDurationLabel')}</span>
-                  <select
-                    value={Math.min(durationValue, maxHalfHours)}
-                    onChange={(e) => setDurationValue(Number(e.target.value))}
-                    className={INPUT_CLASS}
-                  >
-                    {[1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 48]
-                      .filter((s) => s <= maxHalfHours)
-                      .map((slots) => (
-                        <option key={slots} value={slots}>
-                          {t('hoursOption', {
-                            n: (slots * 0.5).toFixed(1).replace(/\.0$/, ''),
-                          })}
-                        </option>
-                      ))}
-                  </select>
+                  <span className={LABEL_CLASS}>
+                    {mode === 'dateOnly' ? t('targetDaysLabel') : t('targetDurationLabel')}{' '}
+                    {mode === 'dateOnly' && (
+                      <span className="font-normal text-slate-500 dark:text-slate-400">
+                        {t('maxDaysHint', { n: maxDays })}
+                      </span>
+                    )}
+                  </span>
+                  {mode === 'dateOnly' ? (
+                    <input
+                      type="number"
+                      min={1}
+                      max={maxDays}
+                      value={Math.min(durationValue, maxDays)}
+                      onChange={(e) =>
+                        setDurationValue(Math.max(1, Math.min(maxDays, Number(e.target.value) || 1)))
+                      }
+                      className={INPUT_CLASS}
+                    />
+                  ) : (
+                    <select
+                      value={Math.min(durationValue, maxHalfHours)}
+                      onChange={(e) => setDurationValue(Number(e.target.value))}
+                      className={INPUT_CLASS}
+                    >
+                      {[1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 48]
+                        .filter((s) => s <= maxHalfHours)
+                        .map((slots) => (
+                          <option key={slots} value={slots}>
+                            {t('hoursOption', {
+                              n: (slots * 0.5).toFixed(1).replace(/\.0$/, ''),
+                            })}
+                          </option>
+                        ))}
+                    </select>
+                  )}
                 </label>
               )}
             </div>
