@@ -1,22 +1,39 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
-import type { EventRepository, EventRow, ParticipantRow, RuleRow } from './repoTypes';
+import { parseUserGuildsJson } from './auth';
+import type {
+  EventRepository,
+  EventRow,
+  ParticipantRow,
+  RuleRow,
+  UserBusyBlockRow,
+  UserRoutineRow,
+  UserRow,
+} from './repoTypes';
 
 declare global {
   var __supabaseAdmin: SupabaseClient | undefined;
   var __supabaseAdminKey: string | undefined;
 }
 
+export function getSupabaseServerUrl(): string {
+  return (process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || '').trim();
+}
+
+export function getSupabaseSecretKey(): string {
+  return (process.env.SUPABASE_SECRET_KEY || process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+}
+
 function getAdminClient(): SupabaseClient {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !serviceKey) {
+  const url = getSupabaseServerUrl();
+  const secretKey = getSupabaseSecretKey();
+  if (!url || !secretKey) {
     throw new Error('Supabase environment variables are not configured');
   }
-  const cacheKey = `${url}|${serviceKey}`;
+  const cacheKey = `${url}|${secretKey}`;
   if (globalThis.__supabaseAdmin && globalThis.__supabaseAdminKey === cacheKey) {
     return globalThis.__supabaseAdmin;
   }
-  const client = createClient(url, serviceKey, {
+  const client = createClient(url, secretKey, {
     auth: {
       persistSession: false,
       autoRefreshToken: false,
@@ -30,6 +47,14 @@ function getAdminClient(): SupabaseClient {
 function normalizeEventRow(row: Record<string, unknown>): EventRow {
   return {
     ...(row as unknown as EventRow),
+    host_user_id: (row.host_user_id as string | null) ?? null,
+    discord_guild_id: (row.discord_guild_id as string | null) ?? null,
+    discord_guild_name: (row.discord_guild_name as string | null) ?? null,
+    restrict_to_guild: Number(row.restrict_to_guild ?? 0),
+    discord_channel_id: (row.discord_channel_id as string | null) ?? null,
+    discord_announcement_message_id: (row.discord_announcement_message_id as string | null) ?? null,
+    discord_scheduled_event_id: (row.discord_scheduled_event_id as string | null) ?? null,
+    discord_event_url: (row.discord_event_url as string | null) ?? null,
     day_start_min: Number(row.day_start_min),
     day_end_min: Number(row.day_end_min),
     duration_value: Number(row.duration_value),
@@ -42,6 +67,8 @@ function normalizeParticipantRow(row: Record<string, unknown>): ParticipantRow {
   return {
     ...(row as unknown as ParticipantRow),
     required_by_host: Number(row.required_by_host),
+    discord_user_id: (row.discord_user_id as string | null) ?? null,
+    avatar_url: (row.avatar_url as string | null) ?? null,
     created_at: Number(row.created_at),
   };
 }
@@ -53,6 +80,40 @@ function normalizeRuleRow(row: Record<string, unknown>): RuleRow {
     end_min: Number(row.end_min),
     is_public_label: Number(row.is_public_label),
     enabled: Number(row.enabled),
+    created_at: Number(row.created_at),
+  };
+}
+
+function normalizeUserRow(row: Record<string, unknown>): UserRow {
+  return {
+    ...(row as unknown as UserRow),
+    global_name: (row.global_name as string | null) ?? null,
+    avatar_url: (row.avatar_url as string | null) ?? null,
+    default_color: (row.default_color as string | null) ?? null,
+    guilds_json: typeof row.guilds_json === 'string' ? row.guilds_json : '[]',
+    created_at: Number(row.created_at),
+    updated_at: Number(row.updated_at),
+  };
+}
+
+function normalizeUserRoutineRow(row: Record<string, unknown>): UserRoutineRow {
+  return {
+    ...(row as unknown as UserRoutineRow),
+    start_min: Number(row.start_min),
+    end_min: Number(row.end_min),
+    is_public_label: Number(row.is_public_label),
+    enabled: Number(row.enabled),
+    exceptions_json: typeof row.exceptions_json === 'string' ? row.exceptions_json : '[]',
+    created_at: Number(row.created_at),
+  };
+}
+
+function normalizeUserBusyBlockRow(row: Record<string, unknown>): UserBusyBlockRow {
+  return {
+    ...(row as unknown as UserBusyBlockRow),
+    start_min: row.start_min !== null && row.start_min !== undefined ? Number(row.start_min) : null,
+    end_min: row.end_min !== null && row.end_min !== undefined ? Number(row.end_min) : null,
+    is_public_label: Number(row.is_public_label ?? 0),
     created_at: Number(row.created_at),
   };
 }
@@ -105,6 +166,18 @@ const supabaseRepo: EventRepository = {
     return data ? normalizeParticipantRow(data as Record<string, unknown>) : undefined;
   },
 
+  async getParticipantByDiscordUser(eventId, discordUserId) {
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('participants')
+      .select('*')
+      .eq('event_id', eventId)
+      .eq('discord_user_id', discordUserId)
+      .maybeSingle();
+    if (error) throw new Error(`Supabase getParticipantByDiscordUser failed: ${error.message}`);
+    return data ? normalizeParticipantRow(data as Record<string, unknown>) : undefined;
+  },
+
   async getRulesByParticipantIds(participantIds) {
     if (participantIds.length === 0) return [];
     const sb = getAdminClient();
@@ -129,8 +202,47 @@ const supabaseRepo: EventRepository = {
 
   async updateEventRow(eventId, fields) {
     const sb = getAdminClient();
-    const { error } = await sb.from('events').update(fields).eq('id', eventId);
+    const payload: Record<string, unknown> = {
+      title: fields.title,
+      location: fields.location,
+      description: fields.description,
+      search_start: fields.search_start,
+      search_end: fields.search_end,
+      day_start_min: fields.day_start_min,
+      day_end_min: fields.day_end_min,
+      duration_mode: fields.duration_mode,
+      duration_value: fields.duration_value,
+      deadline: fields.deadline,
+      view_mode_override: fields.view_mode_override,
+      updated_at: fields.updated_at,
+    };
+    if (fields.discord_guild_id !== undefined) payload.discord_guild_id = fields.discord_guild_id;
+    if (fields.discord_guild_name !== undefined) payload.discord_guild_name = fields.discord_guild_name;
+    if (fields.restrict_to_guild !== undefined) payload.restrict_to_guild = fields.restrict_to_guild;
+    if (fields.discord_channel_id !== undefined) payload.discord_channel_id = fields.discord_channel_id;
+
+    const { error } = await sb.from('events').update(payload).eq('id', eventId);
     if (error) throw new Error(`Supabase updateEventRow failed: ${error.message}`);
+  },
+
+  async updateEventDiscordMeta(eventId, patch, updatedAt) {
+    const sb = getAdminClient();
+    const payload: Record<string, unknown> = {
+      updated_at: updatedAt ?? Date.now(),
+    };
+    if (patch.discord_guild_id !== undefined) payload.discord_guild_id = patch.discord_guild_id;
+    if (patch.discord_guild_name !== undefined) payload.discord_guild_name = patch.discord_guild_name;
+    if (patch.discord_channel_id !== undefined) payload.discord_channel_id = patch.discord_channel_id;
+    if (patch.discord_announcement_message_id !== undefined) {
+      payload.discord_announcement_message_id = patch.discord_announcement_message_id;
+    }
+    if (patch.discord_scheduled_event_id !== undefined) {
+      payload.discord_scheduled_event_id = patch.discord_scheduled_event_id;
+    }
+    if (patch.discord_event_url !== undefined) payload.discord_event_url = patch.discord_event_url;
+
+    const { error } = await sb.from('events').update(payload).eq('id', eventId);
+    if (error) throw new Error(`Supabase updateEventDiscordMeta failed: ${error.message}`);
   },
 
   async updateEventConfirmed(eventId, status, confirmedJson, updatedAt) {
@@ -140,6 +252,12 @@ const supabaseRepo: EventRepository = {
       .update({ status, confirmed_json: confirmedJson, updated_at: updatedAt })
       .eq('id', eventId);
     if (error) throw new Error(`Supabase updateEventConfirmed failed: ${error.message}`);
+  },
+
+  async deleteEvent(eventId) {
+    const sb = getAdminClient();
+    const { error } = await sb.from('events').delete().eq('id', eventId);
+    if (error) throw new Error(`Supabase deleteEvent failed: ${error.message}`);
   },
 
   async insertParticipant(row) {
@@ -199,6 +317,310 @@ const supabaseRepo: EventRepository = {
       .from('event_signals')
       .upsert({ event_id: eventId, updated_at: Date.now() }, { onConflict: 'event_id' });
     if (error) throw new Error(`Supabase notifyEventUpdated failed: ${error.message}`);
+  },
+
+  async upsertUser(user) {
+    const sb = getAdminClient();
+    const now = user.updated_at ?? Date.now();
+    const createdAt = user.created_at ?? now;
+
+    const { data: existing, error: fetchErr } = await sb
+      .from('users')
+      .select('*')
+      .eq('id', user.id)
+      .maybeSingle();
+    if (fetchErr) throw new Error(`Supabase upsertUser lookup failed: ${fetchErr.message}`);
+
+    if (existing) {
+      const updatePayload: Record<string, unknown> = {
+        username: user.username,
+        global_name: user.global_name,
+        avatar_url: user.avatar_url,
+        updated_at: now,
+      };
+      if (user.default_color !== undefined) {
+        updatePayload.default_color = user.default_color;
+      }
+      if (user.guilds_json !== undefined) {
+        updatePayload.guilds_json = user.guilds_json;
+      }
+      const { data, error } = await sb
+        .from('users')
+        .update(updatePayload)
+        .eq('id', user.id)
+        .select('*')
+        .single();
+      if (error && user.guilds_json !== undefined && /guilds_json/i.test(error.message)) {
+        console.warn('Supabase users.guilds_json column missing; run supabase/schema.sql to persist guilds');
+        delete updatePayload.guilds_json;
+        const retry = await sb
+          .from('users')
+          .update(updatePayload)
+          .eq('id', user.id)
+          .select('*')
+          .single();
+        if (retry.error) throw new Error(`Supabase upsertUser update failed: ${retry.error.message}`);
+        return normalizeUserRow(retry.data as Record<string, unknown>);
+      }
+      if (error) throw new Error(`Supabase upsertUser update failed: ${error.message}`);
+      return normalizeUserRow(data as Record<string, unknown>);
+    }
+
+    const insertPayload: Record<string, unknown> = {
+      id: user.id,
+      username: user.username,
+      global_name: user.global_name,
+      avatar_url: user.avatar_url,
+      default_color: user.default_color ?? null,
+      guilds_json: user.guilds_json ?? '[]',
+      created_at: createdAt,
+      updated_at: now,
+    };
+    const { data, error } = await sb
+      .from('users')
+      .insert(insertPayload)
+      .select('*')
+      .single();
+    if (error && /guilds_json/i.test(error.message)) {
+      console.warn('Supabase users.guilds_json column missing; run supabase/schema.sql to persist guilds');
+      delete insertPayload.guilds_json;
+      const retry = await sb
+        .from('users')
+        .insert(insertPayload)
+        .select('*')
+        .single();
+      if (retry.error) throw new Error(`Supabase upsertUser insert failed: ${retry.error.message}`);
+      return normalizeUserRow(retry.data as Record<string, unknown>);
+    }
+    if (error) throw new Error(`Supabase upsertUser insert failed: ${error.message}`);
+    return normalizeUserRow(data as Record<string, unknown>);
+  },
+
+  async getUserById(userId) {
+    const sb = getAdminClient();
+    const { data, error } = await sb.from('users').select('*').eq('id', userId).maybeSingle();
+    if (error) throw new Error(`Supabase getUserById failed: ${error.message}`);
+    return data ? normalizeUserRow(data as Record<string, unknown>) : undefined;
+  },
+
+  async updateUserDefaultColor(userId, defaultColor, updatedAt) {
+    const sb = getAdminClient();
+    const { error } = await sb
+      .from('users')
+      .update({ default_color: defaultColor, updated_at: updatedAt ?? Date.now() })
+      .eq('id', userId);
+    if (error) throw new Error(`Supabase updateUserDefaultColor failed: ${error.message}`);
+  },
+
+  async getUserRoutines(userId) {
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('user_routines')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: true });
+    if (error) throw new Error(`Supabase getUserRoutines failed: ${error.message}`);
+    return (data || []).map((r) => normalizeUserRoutineRow(r as Record<string, unknown>));
+  },
+
+  async getUserRoutinesByUserIds(userIds) {
+    if (userIds.length === 0) return [];
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('user_routines')
+      .select('*')
+      .in('user_id', userIds)
+      .order('created_at', { ascending: true });
+    if (error) throw new Error(`Supabase getUserRoutinesByUserIds failed: ${error.message}`);
+    return (data || []).map((r) => normalizeUserRoutineRow(r as Record<string, unknown>));
+  },
+
+  async replaceUserRoutines(userId, routines) {
+    const sb = getAdminClient();
+    const { error: delErr } = await sb.from('user_routines').delete().eq('user_id', userId);
+    if (delErr) throw new Error(`Supabase delete user_routines failed: ${delErr.message}`);
+
+    if (routines.length > 0) {
+      const normalized = routines.map((r) => ({
+        ...r,
+        user_id: userId,
+        exceptions_json: r.exceptions_json ?? '[]',
+      }));
+      const { error: insErr } = await sb.from('user_routines').insert(normalized);
+      if (insErr && /exceptions_json/i.test(insErr.message)) {
+        console.warn('Supabase user_routines.exceptions_json column missing; run supabase/schema.sql');
+        const fallbackRows = normalized.map(({ exceptions_json: _ignored, ...rest }) => rest);
+        const retry = await sb.from('user_routines').insert(fallbackRows);
+        if (retry.error) throw new Error(`Supabase insert user_routines failed: ${retry.error.message}`);
+      } else if (insErr) {
+        throw new Error(`Supabase insert user_routines failed: ${insErr.message}`);
+      }
+    }
+
+    return supabaseRepo.getUserRoutines(userId);
+  },
+
+  async getUserBusyBlocks(userId) {
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('user_busy_blocks')
+      .select('*')
+      .eq('user_id', userId)
+      .order('date_start', { ascending: true })
+      .order('created_at', { ascending: true });
+    if (error) {
+      if (/user_busy_blocks/i.test(error.message)) {
+        console.warn('Supabase user_busy_blocks table missing; run supabase/schema.sql');
+        return [];
+      }
+      throw new Error(`Supabase getUserBusyBlocks failed: ${error.message}`);
+    }
+    return (data || []).map((r) => normalizeUserBusyBlockRow(r as Record<string, unknown>));
+  },
+
+  async getUserBusyBlocksByUserIds(userIds) {
+    if (userIds.length === 0) return [];
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('user_busy_blocks')
+      .select('*')
+      .in('user_id', userIds)
+      .order('date_start', { ascending: true })
+      .order('created_at', { ascending: true });
+    if (error) {
+      if (/user_busy_blocks/i.test(error.message)) {
+        console.warn('Supabase user_busy_blocks table missing; run supabase/schema.sql');
+        return [];
+      }
+      throw new Error(`Supabase getUserBusyBlocksByUserIds failed: ${error.message}`);
+    }
+    return (data || []).map((r) => normalizeUserBusyBlockRow(r as Record<string, unknown>));
+  },
+
+  async insertUserBusyBlock(row) {
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('user_busy_blocks')
+      .insert(row)
+      .select('*')
+      .single();
+    if (error) throw new Error(`Supabase insertUserBusyBlock failed: ${error.message}`);
+    return normalizeUserBusyBlockRow(data as Record<string, unknown>);
+  },
+
+  async deleteUserBusyBlock(userId, blockId) {
+    const sb = getAdminClient();
+    const { error } = await sb
+      .from('user_busy_blocks')
+      .delete()
+      .eq('id', blockId)
+      .eq('user_id', userId);
+    if (error) throw new Error(`Supabase deleteUserBusyBlock failed: ${error.message}`);
+  },
+
+  async syncUserBusyBlocksBatch(userId, deleteIds, insertRows) {
+    if (deleteIds.length === 0 && insertRows.length === 0) return;
+    const sb = getAdminClient();
+    if (deleteIds.length > 0) {
+      const { error: delErr } = await sb
+        .from('user_busy_blocks')
+        .delete()
+        .eq('user_id', userId)
+        .in('id', deleteIds);
+      if (delErr) {
+        throw new Error(`Supabase batch delete user_busy_blocks failed: ${delErr.message}`);
+      }
+    }
+    if (insertRows.length > 0) {
+      const { error: insErr } = await sb.from('user_busy_blocks').insert(insertRows);
+      if (insErr) {
+        throw new Error(`Supabase batch insert user_busy_blocks failed: ${insErr.message}`);
+      }
+    }
+  },
+
+  async listUsersSharingGuilds(userId, guildIds) {
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('users')
+      .select('*')
+      .order('updated_at', { ascending: false });
+    if (error) throw new Error(`Supabase listUsersSharingGuilds failed: ${error.message}`);
+    const rows = (data || []).map((r) => normalizeUserRow(r as Record<string, unknown>));
+    const uniqueGuilds = [...new Set(guildIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (uniqueGuilds.length === 0) return rows;
+    const guildSet = new Set(uniqueGuilds);
+    return rows.filter(
+      (row) =>
+        row.id === userId ||
+        parseUserGuildsJson(row.guilds_json).some((g) => guildSet.has(g.id))
+    );
+  },
+
+  async listEventsForUser(userId, guildIds) {
+    const sb = getAdminClient();
+    const uniqueGuilds = [...new Set(guildIds.filter((id) => typeof id === 'string' && id.length > 0))];
+
+    const { data: partRows, error: partErr } = await sb
+      .from('participants')
+      .select('event_id')
+      .eq('discord_user_id', userId);
+    if (partErr) throw new Error(`Supabase listEventsForUser participants failed: ${partErr.message}`);
+
+    const joinedEventIds = [
+      ...new Set((partRows || []).map((r) => r.event_id as string).filter(Boolean)),
+    ];
+
+    const queries: Array<PromiseLike<{ data: Record<string, unknown>[] | null; error: { message: string } | null }>> = [
+      sb.from('events').select('*').eq('host_user_id', userId),
+    ];
+
+    if (joinedEventIds.length > 0) {
+      queries.push(sb.from('events').select('*').in('id', joinedEventIds));
+    }
+    if (uniqueGuilds.length > 0) {
+      queries.push(sb.from('events').select('*').in('discord_guild_id', uniqueGuilds));
+    }
+
+    const results = await Promise.all(queries);
+    const byId = new Map<string, EventRow>();
+    for (const res of results) {
+      if (res.error) throw new Error(`Supabase listEventsForUser failed: ${res.error.message}`);
+      for (const raw of res.data || []) {
+        const normalized = normalizeEventRow(raw);
+        byId.set(normalized.id, normalized);
+      }
+    }
+
+    return Array.from(byId.values()).sort((a, b) => b.updated_at - a.updated_at);
+  },
+
+  async listConfirmedEventsForUserIds(userIds) {
+    const uniqueIds = [...new Set(userIds.filter((id) => typeof id === 'string' && id.length > 0))];
+    if (uniqueIds.length === 0) return [];
+    const sb = getAdminClient();
+
+    const { data: partRows, error: partErr } = await sb
+      .from('participants')
+      .select('event_id')
+      .in('discord_user_id', uniqueIds);
+    if (partErr) throw new Error(`Supabase listConfirmedEventsForUserIds participants failed: ${partErr.message}`);
+
+    const eventIds = [
+      ...new Set((partRows || []).map((r) => r.event_id as string).filter(Boolean)),
+    ];
+    if (eventIds.length === 0) return [];
+
+    const { data, error } = await sb
+      .from('events')
+      .select('*')
+      .in('id', eventIds)
+      .eq('status', 'confirmed')
+      .not('confirmed_json', 'is', null)
+      .order('updated_at', { ascending: false });
+    if (error) throw new Error(`Supabase listConfirmedEventsForUserIds events failed: ${error.message}`);
+
+    return (data || []).map((raw) => normalizeEventRow(raw as Record<string, unknown>));
   },
 };
 
