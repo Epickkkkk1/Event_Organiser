@@ -166,6 +166,8 @@ interface DatePickerProps {
   lang: Lang;
   compact?: boolean;
   ariaLabel?: string;
+  placeholder?: string;
+  clearable?: boolean;
 }
 
 export function DatePicker({
@@ -176,6 +178,8 @@ export function DatePicker({
   lang,
   compact = false,
   ariaLabel,
+  placeholder,
+  clearable = false,
 }: DatePickerProps) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<PopoverPos>({ left: 0, top: 0 });
@@ -212,9 +216,7 @@ export function DatePicker({
 
   const displayLabel = value
     ? formatShortDate(value, lang, !compact)
-    : lang === 'zh'
-    ? '選擇日期'
-    : 'Select date';
+    : placeholder || (lang === 'zh' ? '選擇日期' : 'Select date');
 
   return (
     <>
@@ -265,6 +267,20 @@ export function DatePicker({
                 setOpen(false);
               }}
             />
+            {clearable && value ? (
+              <div className="mt-2.5 pt-2 border-t border-slate-200 dark:border-[#242e3d] flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onChange('');
+                    setOpen(false);
+                  }}
+                  className="text-xs font-medium text-slate-600 hover:text-red-600 dark:text-slate-300 dark:hover:text-red-400 px-2 py-1 rounded hover:bg-slate-100 dark:hover:bg-[#1f2937] transition-colors cursor-pointer"
+                >
+                  {lang === 'zh' ? '清除日期' : 'Clear date'}
+                </button>
+              </div>
+            ) : null}
           </div>,
           document.body
         )}

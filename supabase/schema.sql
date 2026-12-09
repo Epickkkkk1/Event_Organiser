@@ -24,10 +24,14 @@ CREATE TABLE IF NOT EXISTS public.user_routines (
   is_public_label INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   exceptions_json TEXT NOT NULL DEFAULT '[]',
+  start_date TEXT,
+  end_date TEXT,
   created_at BIGINT NOT NULL
 );
 
 ALTER TABLE public.user_routines ADD COLUMN IF NOT EXISTS exceptions_json TEXT NOT NULL DEFAULT '[]';
+ALTER TABLE public.user_routines ADD COLUMN IF NOT EXISTS start_date TEXT;
+ALTER TABLE public.user_routines ADD COLUMN IF NOT EXISTS end_date TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_user_routines_user ON public.user_routines(user_id);
 
@@ -117,8 +121,13 @@ CREATE TABLE IF NOT EXISTS public.recurring_rules (
   is_public_label INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   exceptions_json TEXT NOT NULL DEFAULT '[]',
+  start_date TEXT,
+  end_date TEXT,
   created_at BIGINT NOT NULL
 );
+
+ALTER TABLE public.recurring_rules ADD COLUMN IF NOT EXISTS start_date TEXT;
+ALTER TABLE public.recurring_rules ADD COLUMN IF NOT EXISTS end_date TEXT;
 
 CREATE INDEX IF NOT EXISTS idx_rules_participant ON public.recurring_rules(participant_id);
 

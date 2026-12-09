@@ -83,6 +83,8 @@ function normalizeRuleRow(row: Record<string, unknown>): RuleRow {
     is_public_label: Number(row.is_public_label),
     enabled: Number(row.enabled),
     exceptions_json: typeof row.exceptions_json === 'string' ? row.exceptions_json : '[]',
+    start_date: typeof row.start_date === 'string' && row.start_date ? row.start_date : null,
+    end_date: typeof row.end_date === 'string' && row.end_date ? row.end_date : null,
     created_at: Number(row.created_at),
   };
 }
@@ -107,6 +109,8 @@ function normalizeUserRoutineRow(row: Record<string, unknown>): UserRoutineRow {
     is_public_label: Number(row.is_public_label),
     enabled: Number(row.enabled),
     exceptions_json: typeof row.exceptions_json === 'string' ? row.exceptions_json : '[]',
+    start_date: typeof row.start_date === 'string' && row.start_date ? row.start_date : null,
+    end_date: typeof row.end_date === 'string' && row.end_date ? row.end_date : null,
     created_at: Number(row.created_at),
   };
 }
@@ -292,7 +296,19 @@ const supabaseRepo: EventRepository = {
       if (delErr) throw new Error(`Supabase delete recurring_rules failed: ${delErr.message}`);
 
       if (newRules.length > 0) {
-        const { error: insErr } = await sb.from('recurring_rules').insert(newRules);
+        const normalizedRules = newRules.map((r) => ({
+          ...r,
+          start_date: r.start_date ?? null,
+          end_date: r.end_date ?? null,
+        }));
+        const { error: insErr } = await sb.from('recurring_rules').insert(normalizedRules);
+        if (insErr && /(start_date|end_date)/i.test(insErr.message)) {
+          throw new ServiceError(
+            500,
+            'SCHEMA_MISSING_COLUMN',
+            'Database schema is missing recurring_rules.start_date / end_date. Run supabase/schema.sql in the Supabase SQL Editor.'
+          );
+        }
         if (insErr) throw new Error(`Supabase insert recurring_rules failed: ${insErr.message}`);
       }
     }
@@ -470,13 +486,13 @@ const supabaseRepo: EventRepository = {
     const sb = getAdminClient();
     const { error: schemaErr } = await sb
       .from('user_routines')
-      .select('exceptions_json')
+      .select('exceptions_json, start_date, end_date')
       .limit(1);
-    if (schemaErr && /exceptions_json/i.test(schemaErr.message)) {
+    if (schemaErr && /(exceptions_json|start_date|end_date)/i.test(schemaErr.message)) {
       throw new ServiceError(
         500,
         'SCHEMA_MISSING_COLUMN',
-        'Database schema is missing user_routines.exceptions_json. Run supabase/schema.sql in the Supabase SQL Editor.'
+        'Database schema is missing required user_routines columns (exceptions_json, start_date, end_date). Run supabase/schema.sql in the Supabase SQL Editor.'
       );
     }
     if (schemaErr) {
@@ -491,13 +507,15 @@ const supabaseRepo: EventRepository = {
         ...r,
         user_id: userId,
         exceptions_json: r.exceptions_json ?? '[]',
+        start_date: r.start_date ?? null,
+        end_date: r.end_date ?? null,
       }));
       const { error: insErr } = await sb.from('user_routines').insert(normalized);
-      if (insErr && /exceptions_json/i.test(insErr.message)) {
+      if (insErr && /(exceptions_json|start_date|end_date)/i.test(insErr.message)) {
         throw new ServiceError(
           500,
           'SCHEMA_MISSING_COLUMN',
-          'Database schema is missing user_routines.exceptions_json. Run supabase/schema.sql in the Supabase SQL Editor.'
+          'Database schema is missing required user_routines columns (exceptions_json, start_date, end_date). Run supabase/schema.sql in the Supabase SQL Editor.'
         );
       }
       if (insErr) {
@@ -592,9 +610,12 @@ const supabaseRepo: EventRepository = {
     const sb = getAdminClient();
     await Promise.all(
       updates.map(async (u) => {
+        const payload: Record<string, unknown> = { exceptions_json: u.exceptionsJson };
+        if (u.startDate !== undefined) payload.start_date = u.startDate ?? null;
+        if (u.endDate !== undefined) payload.end_date = u.endDate ?? null;
         const { error } = await sb
           .from('recurring_rules')
-          .update({ exceptions_json: u.exceptionsJson })
+          .update(payload)
           .eq('id', u.ruleId);
         if (error) {
           throw new Error(`Supabase updateRuleExceptions failed: ${error.message}`);

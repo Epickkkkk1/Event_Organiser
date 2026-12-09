@@ -1851,4 +1851,177 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
     const tsAfterEventClear = await fetchEvent(tsEv.eventId);
     expect(tsAfterEventClear.participants[0].recurringRules[0].exceptions).toEqual(['2026-12-23|540']);
   });
+
+  it('persists routine startDate/endDate, validates invalid ranges, and propagates updates to polling events', async () => {
+    const repo = await getRepo();
+    await repo.upsertUser({
+      id: 'user-period',
+      username: 'period_tester',
+      global_name: 'Period Tester',
+      avatar_url: null,
+      default_color: '#3b82f6',
+      guilds_json: JSON.stringify([{ id: 'guild-period', name: 'Period Guild', icon: null, permissions: '0' }]),
+      updated_at: Date.now(),
+    });
+    const sessionVal = createSessionCookieValue({
+      userId: 'user-period',
+      guilds: [{ id: 'guild-period', name: 'Period Guild', icon: null, permissions: '0' }],
+    });
+    const userCookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionVal)}`;
+
+    // Invalid range (endDate < startDate) -> 400 INVALID_ROUTINE_DATE_RANGE
+    const invalidRes = await routinesPut(
+      jsonRequest(
+        'http://localhost:3000/api/me/routines',
+        'PUT',
+        {
+          routines: [
+            {
+              id: 'ur-period-bad',
+              label: 'Invalid',
+              days: [0, 1],
+              startMin: 540,
+              endMin: 1080,
+              isPublicLabel: true,
+              enabled: true,
+              exceptions: [],
+              startDate: '2026-12-20',
+              endDate: '2026-12-10',
+            },
+          ],
+        },
+        userCookie
+      )
+    );
+    expect(invalidRes.status).toBe(400);
+    expect((await invalidRes.json()).error).toBe('INVALID_ROUTINE_DATE_RANGE');
+
+    // Save routine with effective period 2026-12-07 .. 2026-12-20
+    const saveRes = await routinesPut(
+      jsonRequest(
+        'http://localhost:3000/api/me/routines',
+        'PUT',
+        {
+          routines: [
+            {
+              id: 'ur-period-1',
+              label: 'Winter Shift',
+              days: [0, 2, 4],
+              startMin: 540,
+              endMin: 1080,
+              isPublicLabel: true,
+              enabled: true,
+              exceptions: [],
+              startDate: '2026-12-07',
+              endDate: '2026-12-20',
+            },
+          ],
+        },
+        userCookie
+      )
+    );
+    expect(saveRes.status).toBe(200);
+    const savedBody = await saveRes.json();
+    expect(savedBody.routines[0].startDate).toBe('2026-12-07');
+    expect(savedBody.routines[0].endDate).toBe('2026-12-20');
+
+    // Create a polling event and a confirmed event -> both copy startDate/endDate on snapshot
+    const pollRes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Polling Period Event',
+          hostName: 'Alex',
+          mode: 'timeSlot',
+          searchStart: '2026-12-14',
+          searchEnd: '2026-12-23',
+          dayStartMin: 540,
+          dayEndMin: 1200,
+          durationMode: 'fixed',
+          durationValue: 2,
+        },
+        userCookie
+      )
+    );
+    expect(pollRes.status).toBe(201);
+    const pollEv = await pollRes.json();
+
+    const confRes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Confirmed Period Event',
+          hostName: 'Alex',
+          mode: 'dateOnly',
+          searchStart: '2026-12-14',
+          searchEnd: '2026-12-23',
+          dayStartMin: 540,
+          dayEndMin: 1200,
+          durationMode: 'fixed',
+          durationValue: 1,
+        },
+        userCookie
+      )
+    );
+    expect(confRes.status).toBe(201);
+    const confEv = await confRes.json();
+    await confirmPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${confEv.eventId}/confirm`,
+        'POST',
+        { keys: ['2026-12-15'] },
+        userCookie
+      ),
+      { params: Promise.resolve({ id: confEv.eventId }) }
+    );
+
+    const fetchEvent = async (id: string) => {
+      const res = await eventGet(
+        new Request(`http://localhost:3000/api/events/${id}`, { headers: { cookie: userCookie } }),
+        { params: Promise.resolve({ id }) }
+      );
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+
+    const pollInitial = await fetchEvent(pollEv.eventId);
+    expect(pollInitial.participants[0].recurringRules[0].startDate).toBe('2026-12-07');
+    expect(pollInitial.participants[0].recurringRules[0].endDate).toBe('2026-12-20');
+
+    // Update routine period in Account -> polling event updates, confirmed stays frozen
+    const updateRes = await routinesPut(
+      jsonRequest(
+        'http://localhost:3000/api/me/routines',
+        'PUT',
+        {
+          routines: [
+            {
+              id: 'ur-period-1',
+              label: 'Winter Shift',
+              days: [0, 2, 4],
+              startMin: 540,
+              endMin: 1080,
+              isPublicLabel: true,
+              enabled: true,
+              exceptions: [],
+              startDate: '2026-12-14',
+              endDate: '2026-12-31',
+            },
+          ],
+        },
+        userCookie
+      )
+    );
+    expect(updateRes.status).toBe(200);
+
+    const pollUpdated = await fetchEvent(pollEv.eventId);
+    expect(pollUpdated.participants[0].recurringRules[0].startDate).toBe('2026-12-14');
+    expect(pollUpdated.participants[0].recurringRules[0].endDate).toBe('2026-12-31');
+
+    const confAfter = await fetchEvent(confEv.eventId);
+    expect(confAfter.participants[0].recurringRules[0].startDate).toBe('2026-12-07');
+    expect(confAfter.participants[0].recurringRules[0].endDate).toBe('2026-12-20');
+  });
 });

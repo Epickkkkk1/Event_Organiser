@@ -123,6 +123,8 @@ export function toUserRoutineDTO(row: UserRoutineRow): UserRoutineDTO {
     isPublicLabel: row.is_public_label === 1,
     enabled: row.enabled === 1,
     exceptions: safeParseJson<string[]>(row.exceptions_json, []),
+    startDate: row.start_date ?? null,
+    endDate: row.end_date ?? null,
     createdAt: row.created_at,
   };
 }
@@ -319,6 +321,8 @@ function copyUserRoutinesToRuleRows(
     is_public_label: r.is_public_label,
     enabled: r.enabled,
     exceptions_json: r.exceptions_json ?? '[]',
+    start_date: r.start_date ?? null,
+    end_date: r.end_date ?? null,
     created_at: baseNow + idx,
   }));
 }
@@ -717,6 +721,8 @@ export async function getConfirmedEventBusyBlocksByUser(params: {
           isPublicLabel: r.is_public_label === 1,
           enabled: true,
           exceptions: safeParseJson<string[]>(r.exceptions_json, []),
+          startDate: r.start_date ?? null,
+          endDate: r.end_date ?? null,
         }));
 
       const manualAccountBlocks: UserBusyBlockDTO[] = (manualBlocksMap.get(p.discord_user_id) || []).map((b) => ({
@@ -873,6 +879,8 @@ async function buildSanitizedEvent(
         isPublicLabel: r.is_public_label === 1,
         enabled: r.enabled === 1,
         exceptions: safeParseJson<string[]>(r.exceptions_json, []),
+        startDate: r.start_date ?? null,
+        endDate: r.end_date ?? null,
       }));
 
     const accountBusyBlocks: UserBusyBlockDTO[] = [
@@ -1396,6 +1404,24 @@ export async function updateParticipant(
       const exceptions = Array.isArray(rule.exceptions)
         ? [...new Set(rule.exceptions.filter((x) => typeof x === 'string'))]
         : [];
+      const rawStartDate =
+        typeof rule.startDate === 'string' && rule.startDate.trim() ? rule.startDate.trim() : null;
+      const rawEndDate =
+        typeof rule.endDate === 'string' && rule.endDate.trim() ? rule.endDate.trim() : null;
+      if ((rawStartDate && !ISO_DATE_RE.test(rawStartDate)) || (rawEndDate && !ISO_DATE_RE.test(rawEndDate))) {
+        throw new ServiceError(
+          400,
+          'INVALID_ROUTINE_DATE_RANGE',
+          'Routine startDate and endDate must be valid YYYY-MM-DD dates'
+        );
+      }
+      if (rawStartDate && rawEndDate && rawEndDate < rawStartDate) {
+        throw new ServiceError(
+          400,
+          'INVALID_ROUTINE_DATE_RANGE',
+          'Routine endDate must be on or after startDate'
+        );
+      }
       return {
         id: ruleId,
         participant_id: participantId,
@@ -1406,6 +1432,8 @@ export async function updateParticipant(
         is_public_label: rule.isPublicLabel ? 1 : 0,
         enabled: rule.enabled !== false ? 1 : 0,
         exceptions_json: JSON.stringify(exceptions),
+        start_date: rawStartDate,
+        end_date: rawEndDate,
         created_at: baseNow + idx,
       };
     });
@@ -1677,7 +1705,12 @@ export async function syncDiscordInterestedUsers(
       repo.getUserBusyBlocks(u.id),
     ]);
     const hasPersonalBusy =
-      savedRoutines.some((r) => r.enabled === 1) ||
+      savedRoutines.some(
+        (r) =>
+          r.enabled === 1 &&
+          (!r.start_date || r.start_date <= rawEvent.search_end) &&
+          (!r.end_date || r.end_date >= rawEvent.search_start)
+      ) ||
       savedBusyBlocks.some(
         (b) => b.date_end >= rawEvent.search_start && b.date_start <= rawEvent.search_end
       );
@@ -1736,10 +1769,12 @@ export async function syncDiscordInterestedUsers(
           is_public_label: number;
           enabled: number;
           exceptions_json?: string;
+          start_date?: string | null;
+          end_date?: string | null;
         }) =>
           `${r.label}|${r.days_json}|${r.start_min}|${r.end_min}|${r.is_public_label}|${r.enabled}|${
             r.exceptions_json ?? '[]'
-          }`;
+          }|${r.start_date ?? ''}|${r.end_date ?? ''}`;
         const existingSig = existingRules.map(normalizeRuleSig).join(';;');
         const savedSig = savedRoutines.map(normalizeRuleSig).join(';;');
         const targetStatus: ParticipantStatus =
@@ -1967,7 +2002,10 @@ export async function markUserDayFree(
 
   const updatedRoutines: UserRoutineRow[] = routines.map((r) => {
     const days = safeParseJson<number[]>(r.days_json, []);
-    if (r.enabled === 1 && days.includes(wd)) {
+    const inPeriod =
+      (!r.start_date || dateStr >= r.start_date) &&
+      (!r.end_date || dateStr <= r.end_date);
+    if (r.enabled === 1 && days.includes(wd) && inPeriod) {
       const exceptions = safeParseJson<string[]>(r.exceptions_json, []);
       if (!exceptions.includes(dateStr)) {
         routinesChanged = true;
@@ -2095,7 +2133,12 @@ export async function saveUserRoutines(
   }
 
   const pollingEntries = await repo.getPollingParticipantRulesByDiscordUser(userId);
-  const updates: Array<{ ruleId: string; exceptionsJson: string }> = [];
+  const updates: Array<{
+    ruleId: string;
+    exceptionsJson: string;
+    startDate?: string | null;
+    endDate?: string | null;
+  }> = [];
   const touchedEventIdSet = new Set<string>();
 
   for (const entry of pollingEntries) {
@@ -2113,10 +2156,17 @@ export async function saveUserRoutines(
       const merged = [...new Set([...retained, ...diff.nextDates])].sort();
       const currentNormalized = [...new Set(currentExceptions)].sort();
 
-      if (JSON.stringify(currentNormalized) !== JSON.stringify(merged)) {
+      const nextStartDate = matchedNext.start_date ?? null;
+      const nextEndDate = matchedNext.end_date ?? null;
+      const periodChanged =
+        (rule.start_date ?? null) !== nextStartDate || (rule.end_date ?? null) !== nextEndDate;
+
+      if (JSON.stringify(currentNormalized) !== JSON.stringify(merged) || periodChanged) {
         updates.push({
           ruleId: rule.id,
           exceptionsJson: JSON.stringify(merged),
+          startDate: nextStartDate,
+          endDate: nextEndDate,
         });
         touchedEventIdSet.add(entry.eventId);
       }

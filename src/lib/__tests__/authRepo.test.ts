@@ -563,7 +563,7 @@ describe('SupabaseRepo Fail-Loud Routine Exceptions', () => {
         }
         return {
           select(columns: string) {
-            if (columns === 'exceptions_json') {
+            if (columns.includes('exceptions_json')) {
               return {
                 limit: async () => ({ data: [], error: opts.preflightError ?? null }),
               };
@@ -612,6 +612,8 @@ describe('SupabaseRepo Fail-Loud Routine Exceptions', () => {
     is_public_label: 1,
     enabled: 1,
     exceptions_json: '["2026-12-25"]',
+    start_date: '2026-12-01',
+    end_date: '2026-12-31',
     created_at: 1000,
   };
 
@@ -650,7 +652,7 @@ describe('SupabaseRepo Fail-Loud Routine Exceptions', () => {
     });
   });
 
-  it('persists and returns exceptions_json verbatim when schema column exists', async () => {
+  it('persists and returns exceptions_json, start_date, and end_date verbatim when schema columns exist', async () => {
     const fake = createFakeSupabaseClient({
       preflightError: null,
       insertErrors: [null],
@@ -661,11 +663,30 @@ describe('SupabaseRepo Fail-Loud Routine Exceptions', () => {
       const saved = await getSupabaseRepo().replaceUserRoutines('u-sb-1', [sampleRoutine]);
       expect(fake.getDeleteCalls()).toBe(1);
       expect(fake.getInsertPayloads()).toHaveLength(1);
-      expect((fake.getInsertPayloads()[0] as Array<Record<string, unknown>>)[0].exceptions_json).toBe(
-        '["2026-12-25"]'
-      );
+      const inserted = (fake.getInsertPayloads()[0] as Array<Record<string, unknown>>)[0];
+      expect(inserted.exceptions_json).toBe('["2026-12-25"]');
+      expect(inserted.start_date).toBe('2026-12-01');
+      expect(inserted.end_date).toBe('2026-12-31');
       expect(saved).toHaveLength(1);
       expect(saved[0].exceptions_json).toBe('["2026-12-25"]');
+      expect(saved[0].start_date).toBe('2026-12-01');
+      expect(saved[0].end_date).toBe('2026-12-31');
+    });
+  });
+
+  it('aborts with SCHEMA_MISSING_COLUMN when start_date column is missing on pre-flight check', async () => {
+    const fake = createFakeSupabaseClient({
+      preflightError: { message: 'column user_routines.start_date does not exist' },
+    });
+
+    await withMockSupabase(fake.client, async () => {
+      await expect(
+        getSupabaseRepo().replaceUserRoutines('u-sb-1', [sampleRoutine])
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof ServiceError && err.status === 500 && err.code === 'SCHEMA_MISSING_COLUMN'
+      );
+      expect(fake.getDeleteCalls()).toBe(0);
+      expect(fake.getInsertPayloads()).toHaveLength(0);
     });
   });
 });

@@ -41,10 +41,20 @@ export function getVisibleRuleLabel(
   return busyLabel;
 }
 
+export function isDateWithinRoutinePeriod(
+  rule: { startDate?: string | null; endDate?: string | null },
+  dateStr: string
+): boolean {
+  if (rule.startDate && dateStr < rule.startDate) return false;
+  if (rule.endDate && dateStr > rule.endDate) return false;
+  return true;
+}
+
 export function ruleCoversCell(mode: EventMode, rule: RecurringRule, dateStr: string, minute: number | null): boolean {
   if (!rule.enabled) return false;
   const wd = getWeekdayMon0(dateStr);
   if (!rule.days.includes(wd)) return false;
+  if (!isDateWithinRoutinePeriod(rule, dateStr)) return false;
   if (mode === 'dateOnly') return true;
   if (minute === null) return false;
   return minute >= rule.startMin && minute < rule.endMin;

@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  CalendarRange,
   Check,
   CheckCircle2,
   Clock,
@@ -25,7 +26,7 @@ import {
   Skeleton,
   cx,
 } from '@/components/ui';
-import { formatDateWithDay, formatMinutes, getDayNames, getTodayDateStr } from '@/lib/dates';
+import { formatDateSpan, formatDateWithDay, formatMinutes, getDayNames, getTodayDateStr } from '@/lib/dates';
 import type { UserRoutineDTO } from '@/lib/types';
 
 const INPUT_CLASS =
@@ -44,6 +45,8 @@ interface RoutineDraft {
   isPublicLabel: boolean;
   enabled: boolean;
   exceptions: string[];
+  startDate: string;
+  endDate: string;
 }
 
 const DEFAULT_DRAFT: RoutineDraft = {
@@ -54,6 +57,8 @@ const DEFAULT_DRAFT: RoutineDraft = {
   isPublicLabel: true,
   enabled: true,
   exceptions: [],
+  startDate: '',
+  endDate: '',
 };
 
 type SyncStatus = 'idle' | 'saving' | 'saved' | 'error';
@@ -135,6 +140,8 @@ export function AccountRoutinesPanel({
             isPublicLabel: r.isPublicLabel,
             enabled: r.enabled,
             exceptions: r.exceptions || [],
+            startDate: r.startDate ?? null,
+            endDate: r.endDate ?? null,
           })),
         }),
       });
@@ -182,7 +189,24 @@ export function AccountRoutinesPanel({
   const validateDraft = (draft: RoutineDraft): string => {
     if (draft.days.length === 0) return t('toastSelectWeekday');
     if (draft.endMin <= draft.startMin) return t('toastEndAfterStart');
+    if (draft.startDate && draft.endDate && draft.endDate < draft.startDate) {
+      return t('toastRoutineDateRangeInvalid');
+    }
     return '';
+  };
+
+  const formatRoutinePeriod = (
+    startDate?: string | null,
+    endDate?: string | null
+  ): string | null => {
+    if (startDate && endDate) return formatDateSpan(startDate, endDate, lang, true);
+    if (startDate) {
+      return t('routinePeriodFrom', { date: formatDateSpan(startDate, startDate, lang, true) });
+    }
+    if (endDate) {
+      return t('routinePeriodUntil', { date: formatDateSpan(endDate, endDate, lang, true) });
+    }
+    return null;
   };
 
   const handleAddRoutine = async (e: React.FormEvent) => {
@@ -203,6 +227,8 @@ export function AccountRoutinesPanel({
       isPublicLabel: newDraft.isPublicLabel,
       enabled: true,
       exceptions: [],
+      startDate: newDraft.startDate || null,
+      endDate: newDraft.endDate || null,
       createdAt: Date.now(),
     };
     const ok = await commitRoutines([...routines, created]);
@@ -223,6 +249,8 @@ export function AccountRoutinesPanel({
       isPublicLabel: r.isPublicLabel,
       enabled: r.enabled,
       exceptions: [...(r.exceptions || [])],
+      startDate: r.startDate || '',
+      endDate: r.endDate || '',
     });
   };
 
@@ -243,6 +271,8 @@ export function AccountRoutinesPanel({
             isPublicLabel: editDraft.isPublicLabel,
             enabled: editDraft.enabled,
             exceptions: [...editDraft.exceptions],
+            startDate: editDraft.startDate || null,
+            endDate: editDraft.endDate || null,
           }
         : item
     );
@@ -421,6 +451,71 @@ export function AccountRoutinesPanel({
               </div>
             </div>
 
+            <div className="space-y-1.5">
+              <span className={LABEL_CLASS}>{t('routinePeriodLabel')}</span>
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>{t('routineStartDateLabel')}</span>
+                    {newDraft.startDate ? (
+                      <button
+                        type="button"
+                        onClick={() => setNewDraft({ ...newDraft, startDate: '' })}
+                        className="text-brand-700 hover:underline dark:text-teal-400 cursor-pointer"
+                      >
+                        {t('clearDateBtn')}
+                      </button>
+                    ) : null}
+                  </div>
+                  <DatePicker
+                    value={newDraft.startDate}
+                    onChange={(val) =>
+                      setNewDraft({
+                        ...newDraft,
+                        startDate: val,
+                        endDate:
+                          val && newDraft.endDate && newDraft.endDate < val
+                            ? val
+                            : newDraft.endDate,
+                      })
+                    }
+                    lang={lang}
+                    compact
+                    clearable
+                    placeholder={t('routinePeriodAny')}
+                    ariaLabel={t('routineStartDateLabel')}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                    <span>{t('routineEndDateLabel')}</span>
+                    {newDraft.endDate ? (
+                      <button
+                        type="button"
+                        onClick={() => setNewDraft({ ...newDraft, endDate: '' })}
+                        className="text-brand-700 hover:underline dark:text-teal-400 cursor-pointer"
+                      >
+                        {t('clearDateBtn')}
+                      </button>
+                    ) : null}
+                  </div>
+                  <DatePicker
+                    value={newDraft.endDate}
+                    min={newDraft.startDate || undefined}
+                    onChange={(val) => setNewDraft({ ...newDraft, endDate: val })}
+                    lang={lang}
+                    compact
+                    clearable
+                    placeholder={t('routinePeriodAny')}
+                    ariaLabel={t('routineEndDateLabel')}
+                  />
+                </div>
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t('routinePeriodHint')}
+              </p>
+            </div>
+
             <label className="flex items-center gap-2.5 text-sm text-slate-700 dark:text-slate-300 cursor-pointer select-none">
               <input
                 type="checkbox"
@@ -534,6 +629,68 @@ export function AccountRoutinesPanel({
                                 </option>
                               ))}
                             </select>
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <span className={LABEL_CLASS}>{t('routinePeriodLabel')}</span>
+                            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                                  <span>{t('routineStartDateLabel')}</span>
+                                  {editDraft.startDate ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditDraft({ ...editDraft, startDate: '' })}
+                                      className="text-brand-700 hover:underline dark:text-teal-400 cursor-pointer"
+                                    >
+                                      {t('clearDateBtn')}
+                                    </button>
+                                  ) : null}
+                                </div>
+                                <DatePicker
+                                  value={editDraft.startDate}
+                                  onChange={(val) =>
+                                    setEditDraft({
+                                      ...editDraft,
+                                      startDate: val,
+                                      endDate:
+                                        val && editDraft.endDate && editDraft.endDate < val
+                                          ? val
+                                          : editDraft.endDate,
+                                    })
+                                  }
+                                  lang={lang}
+                                  compact
+                                  clearable
+                                  placeholder={t('routinePeriodAny')}
+                                  ariaLabel={t('routineStartDateLabel')}
+                                />
+                              </div>
+                              <div className="space-y-1">
+                                <div className="flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+                                  <span>{t('routineEndDateLabel')}</span>
+                                  {editDraft.endDate ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => setEditDraft({ ...editDraft, endDate: '' })}
+                                      className="text-brand-700 hover:underline dark:text-teal-400 cursor-pointer"
+                                    >
+                                      {t('clearDateBtn')}
+                                    </button>
+                                  ) : null}
+                                </div>
+                                <DatePicker
+                                  value={editDraft.endDate}
+                                  min={editDraft.startDate || undefined}
+                                  onChange={(val) => setEditDraft({ ...editDraft, endDate: val })}
+                                  lang={lang}
+                                  compact
+                                  clearable
+                                  placeholder={t('routinePeriodAny')}
+                                  ariaLabel={t('routineEndDateLabel')}
+                                />
+                              </div>
+                            </div>
                           </div>
 
                           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-700 dark:text-slate-300">
@@ -725,6 +882,20 @@ export function AccountRoutinesPanel({
                                   ))}
                                 </div>
                               </div>
+
+                              {(() => {
+                                const periodText = formatRoutinePeriod(
+                                  routine.startDate,
+                                  routine.endDate
+                                );
+                                if (!periodText) return null;
+                                return (
+                                  <div className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-medium text-slate-700 dark:border-[#2c384a] dark:bg-[#161d27] dark:text-slate-300">
+                                    <CalendarRange className="h-3 w-3 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                                    <span>{periodText}</span>
+                                  </div>
+                                );
+                              })()}
 
                               <div className="pt-2 border-t border-slate-200/80 dark:border-[#242e3d] space-y-1.5">
                                 <div className="flex flex-wrap items-center gap-1.5 text-xs">

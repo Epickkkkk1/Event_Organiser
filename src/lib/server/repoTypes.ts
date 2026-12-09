@@ -21,6 +21,8 @@ export interface UserRoutineRow {
   is_public_label: number;
   enabled: number;
   exceptions_json?: string;
+  start_date?: string | null;
+  end_date?: string | null;
   created_at: number;
 }
 
@@ -91,6 +93,8 @@ export interface RuleRow {
   is_public_label: number;
   enabled: number;
   exceptions_json: string;
+  start_date?: string | null;
+  end_date?: string | null;
   created_at: number;
 }
 
@@ -191,7 +195,12 @@ export interface EventRepository {
   replaceUserRoutines(userId: string, routines: UserRoutineRow[]): Promise<UserRoutineRow[]>;
   getPollingParticipantRulesByDiscordUser(discordUserId: string): Promise<PollingParticipantRules[]>;
   updateRuleExceptions(
-    updates: Array<{ ruleId: string; exceptionsJson: string }>,
+    updates: Array<{
+      ruleId: string;
+      exceptionsJson: string;
+      startDate?: string | null;
+      endDate?: string | null;
+    }>,
     eventIds: string[],
     updatedAt: number
   ): Promise<void>;

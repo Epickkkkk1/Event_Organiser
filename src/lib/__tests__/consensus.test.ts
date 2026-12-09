@@ -2,7 +2,12 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { computeConsensus, validateEventDatesAndDuration } from '@/lib/consensus';
+import {
+  computeConsensus,
+  isDateWithinRoutinePeriod,
+  ruleCoversCell,
+  validateEventDatesAndDuration,
+} from '@/lib/consensus';
 import { expandSlotsRange } from '@/lib/dates';
 import { createTranslator } from '@/lib/i18n';
 import {
@@ -421,5 +426,45 @@ describe('SQLite Persistence & Server-Side Privacy', () => {
     expect(policyMatches).toHaveLength(1);
     expect(sql).toMatch(/ON public\.event_signals\s+FOR SELECT\s+TO anon/i);
     expect(sql).toMatch(/ALTER PUBLICATION supabase_realtime ADD TABLE public\.event_signals;/);
+  });
+
+  it('respects optional routine effective date period (startDate/endDate) in ruleCoversCell', () => {
+    const baseRule = {
+      id: 'r-period',
+      label: 'Seasonal Shift',
+      days: [0, 2, 4], // Mon, Wed, Fri
+      startMin: 540,
+      endMin: 720,
+      isPublicLabel: true,
+      enabled: true,
+      exceptions: [],
+    };
+
+    // Both startDate and endDate set: 2026-12-07 (Mon) .. 2026-12-16 (Wed)
+    const bounded = { ...baseRule, startDate: '2026-12-07', endDate: '2026-12-16' };
+    expect(isDateWithinRoutinePeriod(bounded, '2026-12-04')).toBe(false);
+    expect(isDateWithinRoutinePeriod(bounded, '2026-12-07')).toBe(true);
+    expect(isDateWithinRoutinePeriod(bounded, '2026-12-16')).toBe(true);
+    expect(isDateWithinRoutinePeriod(bounded, '2026-12-18')).toBe(false);
+    expect(ruleCoversCell('timeSlot', bounded, '2026-12-04', 540)).toBe(false);
+    expect(ruleCoversCell('timeSlot', bounded, '2026-12-07', 540)).toBe(true);
+    expect(ruleCoversCell('timeSlot', bounded, '2026-12-16', 540)).toBe(true);
+    expect(ruleCoversCell('timeSlot', bounded, '2026-12-18', 540)).toBe(false);
+
+    // startDate only
+    const startOnly = { ...baseRule, startDate: '2026-12-09', endDate: null };
+    expect(ruleCoversCell('dateOnly', startOnly, '2026-12-07', null)).toBe(false);
+    expect(ruleCoversCell('dateOnly', startOnly, '2026-12-09', null)).toBe(true);
+    expect(ruleCoversCell('dateOnly', startOnly, '2026-12-25', null)).toBe(true);
+
+    // endDate only
+    const endOnly = { ...baseRule, startDate: null, endDate: '2026-12-11' };
+    expect(ruleCoversCell('dateOnly', endOnly, '2026-12-07', null)).toBe(true);
+    expect(ruleCoversCell('dateOnly', endOnly, '2026-12-11', null)).toBe(true);
+    expect(ruleCoversCell('dateOnly', endOnly, '2026-12-14', null)).toBe(false);
+
+    // Neither set -> ongoing
+    expect(ruleCoversCell('dateOnly', baseRule, '2026-12-07', null)).toBe(true);
+    expect(ruleCoversCell('dateOnly', baseRule, '2027-03-01', null)).toBe(true);
   });
 });

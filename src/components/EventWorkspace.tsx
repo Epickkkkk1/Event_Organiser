@@ -928,7 +928,7 @@ export function EventWorkspace({
       });
 
       let addedCount = 0;
-      let mergedExceptionsCount = 0;
+      let updatedExistingCount = 0;
       for (const sr of enabledRoutines) {
         const clampedStart = Math.max(
           data.event.dayStartMin,
@@ -945,11 +945,25 @@ export function EventWorkspace({
         const existingIdx = existingBySig.get(sig);
         if (existingIdx !== undefined) {
           const target = nextRules[existingIdx];
+          let changed = false;
           const srExceptions = sr.exceptions || [];
           const missing = srExceptions.filter((ex) => !target.exceptions.includes(ex));
           if (missing.length > 0) {
             target.exceptions = [...new Set([...target.exceptions, ...missing])].sort();
-            mergedExceptionsCount += 1;
+            changed = true;
+          }
+          const nextStartDate = sr.startDate ?? null;
+          const nextEndDate = sr.endDate ?? null;
+          if (
+            (target.startDate ?? null) !== nextStartDate ||
+            (target.endDate ?? null) !== nextEndDate
+          ) {
+            target.startDate = nextStartDate;
+            target.endDate = nextEndDate;
+            changed = true;
+          }
+          if (changed) {
+            updatedExistingCount += 1;
           }
           continue;
         }
@@ -965,10 +979,12 @@ export function EventWorkspace({
           isPublicLabel: !!sr.isPublicLabel,
           enabled: true,
           exceptions: [...(sr.exceptions || [])],
+          startDate: sr.startDate ?? null,
+          endDate: sr.endDate ?? null,
         });
       }
 
-      if (addedCount === 0 && mergedExceptionsCount === 0) {
+      if (addedCount === 0 && updatedExistingCount === 0) {
         showToast(t('toastImportedRoutines', { n: 0 }), 'info');
         return;
       }
@@ -986,7 +1002,7 @@ export function EventWorkspace({
       const ok = await persistParticipantUpdate(activeUser.id, { recurringRules: nextRules });
       if (ok) {
         showToast(
-          t('toastImportedRoutines', { n: addedCount > 0 ? addedCount : mergedExceptionsCount }),
+          t('toastImportedRoutines', { n: addedCount > 0 ? addedCount : updatedExistingCount }),
           'success'
         );
       }
@@ -1027,6 +1043,8 @@ export function EventWorkspace({
         isPublicLabel: r.isPublicLabel,
         enabled: r.enabled,
         exceptions: r.exceptions || [],
+        startDate: r.startDate ?? null,
+        endDate: r.endDate ?? null,
       }));
 
       let addedCount = 0;
@@ -1044,6 +1062,8 @@ export function EventWorkspace({
           isPublicLabel: r.isPublicLabel,
           enabled: r.enabled,
           exceptions: r.exceptions || [],
+          startDate: r.startDate ?? null,
+          endDate: r.endDate ?? null,
         });
       }
 

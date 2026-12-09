@@ -15,6 +15,8 @@ export interface RecurringRule {
   isPublicLabel: boolean;
   enabled: boolean;
   exceptions: string[];
+  startDate?: string | null;
+  endDate?: string | null;
 }
 
 export interface UserBusyBlockDTO {
@@ -128,6 +130,8 @@ export interface SavedRoutine {
   isPublicLabel: boolean;
   enabled: boolean;
   exceptions?: string[];
+  startDate?: string | null;
+  endDate?: string | null;
 }
 
 export interface RecentEvent {
@@ -167,6 +171,8 @@ export interface UserRoutineDTO {
   isPublicLabel: boolean;
   enabled: boolean;
   exceptions: string[];
+  startDate: string | null;
+  endDate: string | null;
   createdAt: number;
 }
 
