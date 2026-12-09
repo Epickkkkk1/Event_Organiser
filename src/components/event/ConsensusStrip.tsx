@@ -1,6 +1,6 @@
 'use client';
 
-import { CalendarPlus, Check, Copy, RefreshCw } from 'lucide-react';
+import { CalendarPlus, Check, CheckCircle2, Copy, MapPin, RefreshCw } from 'lucide-react';
 import { useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { Alert, Badge, Button, Card, cx } from '@/components/ui';
@@ -60,88 +60,109 @@ export function ConsensusStrip({
 
   if (event.status === 'confirmed' && event.confirmed) {
     const c = event.confirmed;
-    const timeStr =
+    const timeLabel =
       event.mode === 'timeSlot' && c.startMin !== null && c.endMin !== null
-        ? ` · ${formatMinutes(c.startMin)}–${formatMinutes(c.endMin)} HKT`
-        : ` · ${t('allDay')}`;
+        ? `${formatMinutes(c.startMin)}–${formatMinutes(c.endMin)} HKT`
+        : t('allDay');
 
     return (
-      <Alert
-        kind="success"
-        title={
-          <span className="inline-flex flex-wrap items-center gap-2">
-            <span>{t('confirmedBannerTitle')}</span>
+      <div
+        role="status"
+        className="rounded-xl border border-emerald-200 bg-emerald-50/85 text-emerald-950 p-3.5 sm:px-4 sm:py-3 overflow-hidden flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-100"
+      >
+        <div className="min-w-0 flex-1 space-y-1.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <CheckCircle2
+              className="h-4 w-4 shrink-0 text-emerald-700 dark:text-emerald-400"
+              aria-hidden="true"
+            />
+            <span className="text-sm font-semibold">{t('confirmedBannerTitle')}</span>
             <Badge tone="success">
               {t('confirmedFreeBadge', { free: c.freeCount, total: c.respondedCount })}
             </Badge>
-          </span>
-        }
-        action={
-          <div className="flex flex-wrap items-center gap-2">
-            {event.discordScheduledEventId && onSyncDiscord ? (
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={syncingDiscord}
-                onClick={onSyncDiscord}
-              >
-                <RefreshCw
-                  className={cx('w-3.5 h-3.5 shrink-0', syncingDiscord && 'animate-spin')}
+          </div>
+
+          <div className="space-y-1 pl-0.5">
+            <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5 text-sm font-semibold text-slate-900 dark:text-slate-100 leading-snug">
+              <span>{formatDateSpan(c.dateStart, c.dateEnd, lang, true)}</span>
+              <span className="text-slate-400" aria-hidden="true">
+                ·
+              </span>
+              <span className="whitespace-nowrap">{timeLabel}</span>
+            </div>
+
+            {event.location ? (
+              <div className="flex items-center gap-1.5 text-xs text-slate-700 dark:text-slate-300">
+                <MapPin
+                  className="h-3.5 w-3.5 shrink-0 text-emerald-700 dark:text-emerald-400"
                   aria-hidden="true"
                 />
-                <span>{syncingDiscord ? t('syncingDiscordBtn') : t('syncDiscordBtn')}</span>
-              </Button>
-            ) : isHost && !event.discordScheduledEventId && onOpenDiscordEventModal ? (
-              <Button variant="primary" size="sm" onClick={onOpenDiscordEventModal}>
-                <CalendarPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                <span>{t('publishOrLinkDiscordBtn')}</span>
-              </Button>
+                <span className="break-words">{event.location}</span>
+              </div>
             ) : null}
+
+            {c.busyNames.length > 0 ? (
+              <div className="text-xs font-medium text-amber-800 dark:text-amber-300 break-words">
+                {t('conflictsWith', { names: c.busyNames.join(', ') })}
+              </div>
+            ) : (
+              <div className="text-xs text-emerald-800 dark:text-emerald-300">
+                {t('allRespondedAvail')}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 border-t border-emerald-200/80 pt-2.5 lg:border-t-0 lg:pt-0 lg:shrink-0 dark:border-emerald-800/60">
+          {event.discordScheduledEventId && onSyncDiscord ? (
             <Button
               variant="secondary"
               size="sm"
-              onClick={() =>
-                handleCopyTimestamp(
-                  'confirmed',
-                  c.dateStart,
-                  event.mode === 'timeSlot' ? c.startMin : null
-                )
-              }
+              disabled={syncingDiscord}
+              onClick={onSyncDiscord}
             >
-              {copiedId === 'confirmed' ? (
-                <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
-              ) : (
-                <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-              )}
-              <span>
-                {copiedId === 'confirmed' ? t('copiedTimestampLabel') : t('copyDiscordTimestampBtn')}
-              </span>
+              <RefreshCw
+                className={cx('w-3.5 h-3.5 shrink-0', syncingDiscord && 'animate-spin')}
+                aria-hidden="true"
+              />
+              <span>{syncingDiscord ? t('syncingDiscordBtn') : t('syncDiscordBtn')}</span>
             </Button>
-            {isHost ? (
-              <Button variant="secondary" size="sm" onClick={onUnlockEvent}>
-                {t('unlockReopen')}
-              </Button>
-            ) : null}
-          </div>
-        }
-      >
-        <div className="space-y-0.5">
-          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words leading-snug">
-            {formatDateSpan(c.dateStart, c.dateEnd, lang, true)}
-            {timeStr}
-            {event.location ? ` · ${event.location}` : ''}
-          </div>
-          {c.busyNames.length > 0 ? (
-            <div className="text-xs font-medium text-amber-700 dark:text-amber-300 break-words">
-              {t('conflictsWith', { names: c.busyNames.join(', ') })}
-            </div>
-          ) : (
-            <div className="text-xs text-emerald-800 dark:text-emerald-300">
-              {t('allRespondedAvail')}
-            </div>
-          )}
+          ) : isHost && !event.discordScheduledEventId && onOpenDiscordEventModal ? (
+            <Button variant="primary" size="sm" onClick={onOpenDiscordEventModal}>
+              <CalendarPlus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>{t('publishOrLinkDiscordBtn')}</span>
+            </Button>
+          ) : null}
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() =>
+              handleCopyTimestamp(
+                'confirmed',
+                c.dateStart,
+                event.mode === 'timeSlot' ? c.startMin : null
+              )
+            }
+          >
+            {copiedId === 'confirmed' ? (
+              <Check
+                className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0"
+                aria-hidden="true"
+              />
+            ) : (
+              <Copy className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            )}
+            <span>
+              {copiedId === 'confirmed' ? t('copiedTimestampLabel') : t('copyDiscordTimestampBtn')}
+            </span>
+          </Button>
+          {isHost ? (
+            <Button variant="secondary" size="sm" onClick={onUnlockEvent}>
+              {t('unlockReopen')}
+            </Button>
+          ) : null}
         </div>
-      </Alert>
+      </div>
     );
   }
 

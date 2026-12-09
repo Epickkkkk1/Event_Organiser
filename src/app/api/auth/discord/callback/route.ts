@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
+import { assignInitialAccountColor } from '@/lib/colors';
 import {
   createSessionCookieValue,
   filterAllowedGuilds,
@@ -174,11 +175,24 @@ export async function GET(req: Request) {
     const allowedGuilds = filterAllowedGuilds(guilds);
     const avatarUrl = buildDiscordAvatarUrl(discordUser);
     const repo = await getRepo();
+    const existingUser = await repo.getUserById(discordUser.id);
+    let assignedColor: string | undefined;
+    if (!existingUser?.default_color) {
+      const peers = await repo.listUsersSharingGuilds(
+        discordUser.id,
+        allowedGuilds.map((g) => g.id)
+      );
+      const peerColors = peers
+        .filter((u) => u.id !== discordUser.id && u.default_color)
+        .map((u) => u.default_color!);
+      assignedColor = assignInitialAccountColor(discordUser.id, peerColors);
+    }
     await repo.upsertUser({
       id: discordUser.id,
       username: discordUser.username,
       global_name: discordUser.global_name ?? null,
       avatar_url: avatarUrl,
+      ...(assignedColor ? { default_color: assignedColor } : {}),
       guilds_json: JSON.stringify(allowedGuilds),
       updated_at: Date.now(),
     });

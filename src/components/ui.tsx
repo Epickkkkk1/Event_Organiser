@@ -293,7 +293,7 @@ export function Alert({
     <div
       role={kind === 'error' ? 'alert' : 'status'}
       className={cx(
-        'flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between rounded-xl border px-4 py-3 text-sm',
+        'flex flex-col gap-2.5 lg:flex-row lg:items-start lg:justify-between rounded-xl border px-4 py-3 text-sm overflow-hidden min-w-0',
         container,
         className
       )}
@@ -310,7 +310,7 @@ export function Alert({
         </div>
       </div>
       {action ? (
-        <div className="flex flex-wrap items-center gap-2 pl-7 sm:pl-0 sm:shrink-0">
+        <div className="flex flex-wrap items-center gap-2 lg:shrink-0">
           {action}
         </div>
       ) : null}

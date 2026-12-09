@@ -1,6 +1,6 @@
 import { nanoid } from 'nanoid';
 import { busyBlockCoversCell, getParticipantCellInfo, validateEventDatesAndDuration } from '../consensus';
-import { PRESET_COLORS } from '../colors';
+import { assignInitialAccountColor, normalizeHexColor, PRESET_COLORS } from '../colors';
 import { addDays, diffDays, getWeekdayMon0, parseCellKey, SLOT_STEP_MIN } from '../dates';
 import type {
   ConfirmedWindow,
@@ -33,10 +33,12 @@ import {
   isDiscordBotConfigured,
   listScheduledEventUsers,
 } from './discordApi';
+import { ServiceError } from './errors';
 import type {
   EventRepository,
   EventRow,
   ParticipantRow,
+  PollingParticipantRules,
   RuleRow,
   UserBusyBlockRow,
   UserRoutineRow,
@@ -44,15 +46,7 @@ import type {
 } from './repoTypes';
 import { getSupabaseRepo, getSupabaseSecretKey, getSupabaseServerUrl } from './supabaseRepo';
 
-export class ServiceError extends Error {
-  status: number;
-  code: string;
-  constructor(status: number, code: string, message?: string) {
-    super(message || code);
-    this.status = status;
-    this.code = code;
-  }
-}
+export { ServiceError } from './errors';
 
 export interface ViewerAuth {
   session?: SessionPayload | null;
@@ -97,6 +91,25 @@ export function toUserDTO(row: UserRow): UserDTO {
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+export async function ensureUserAccountColor(
+  repo: EventRepository,
+  user: UserRow,
+  guildIds?: string[]
+): Promise<string> {
+  if (user.default_color && user.default_color.trim()) {
+    return normalizeHexColor(user.default_color);
+  }
+  const effectiveGuildIds =
+    guildIds ?? parseUserGuildsJson(user.guilds_json).map((g) => g.id);
+  const peers = await repo.listUsersSharingGuilds(user.id, effectiveGuildIds);
+  const peerColors = peers
+    .filter((u) => u.id !== user.id && u.default_color)
+    .map((u) => u.default_color!);
+  const assigned = assignInitialAccountColor(user.id, peerColors);
+  await repo.updateUserDefaultColor(user.id, assigned, Date.now());
+  return assigned;
 }
 
 export function toUserRoutineDTO(row: UserRoutineRow): UserRoutineDTO {
@@ -479,14 +492,16 @@ export async function createEvent(
     if (!resolvedHostName) {
       resolvedHostName = (user.global_name || user.username).trim().slice(0, 40);
     }
-    if (!resolvedHostColor) {
-      resolvedHostColor = user.default_color || '';
-    }
+    const dbGuilds = parseUserGuildsJson(user.guilds_json);
+    const userGuilds = filterAllowedGuilds(dbGuilds.length > 0 ? dbGuilds : session.guilds);
+    resolvedHostColor = await ensureUserAccountColor(
+      repo,
+      user,
+      userGuilds.map((g) => g.id)
+    );
 
     const rawGuildId = typeof input.discordGuildId === 'string' ? input.discordGuildId.trim() : '';
     if (rawGuildId) {
-      const dbGuilds = parseUserGuildsJson(user.guilds_json);
-      const userGuilds = filterAllowedGuilds(dbGuilds.length > 0 ? dbGuilds : session.guilds);
       const matchedGuild = userGuilds.find((g) => g.id === rawGuildId);
       if (!matchedGuild) {
         throw new ServiceError(403, 'GUILD_RESTRICTED', 'You must be a member of the selected Discord server');
@@ -810,17 +825,7 @@ async function buildSanitizedEvent(
   const allManualBusyBlocksByUser = new Map<string, UserBusyBlockRow[]>();
   const busyBlocksByUser = new Map<string, UserBusyBlockRow[]>();
   const sameEventPrefix = `${EVSYNC_PREFIX}${rawEvent.id}:`;
-  const [busyBlockRows, userRoutineRows] = await Promise.all([
-    repo.getUserBusyBlocksByUserIds(discordUserIds),
-    repo.getUserRoutinesByUserIds(discordUserIds),
-  ]);
-  const userRoutinesByUser = new Map<string, UserRoutineRow[]>();
-  for (const ur of userRoutineRows) {
-    if (!userRoutinesByUser.has(ur.user_id)) {
-      userRoutinesByUser.set(ur.user_id, []);
-    }
-    userRoutinesByUser.get(ur.user_id)!.push(ur);
-  }
+  const busyBlockRows = await repo.getUserBusyBlocksByUserIds(discordUserIds);
   for (const b of busyBlockRows) {
     if (!allManualBusyBlocksByUser.has(b.user_id)) {
       allManualBusyBlocksByUser.set(b.user_id, []);
@@ -854,35 +859,21 @@ async function buildSanitizedEvent(
   const participants: ParticipantDTO[] = participantRows.map((p) => {
     const isOwner = viewerParticipantId !== null && p.id === viewerParticipantId;
     const rawRules = rulesByParticipant.get(p.id) || [];
-    const userSavedRoutines = p.discord_user_id ? userRoutinesByUser.get(p.discord_user_id) || [] : [];
     const rawBusyBlocks = p.discord_user_id ? busyBlocksByUser.get(p.discord_user_id) || [] : [];
     const confirmedBlocks = p.discord_user_id ? confirmedBlocksByUser.get(p.discord_user_id) || [] : [];
 
     const recurringRules: RecurringRule[] = rawRules
       .filter((r) => isOwner || r.enabled === 1)
-      .map((r) => {
-        const ruleExceptions = safeParseJson<string[]>(r.exceptions_json, []);
-        const matchingRoutine = userSavedRoutines.find(
-          (ur) =>
-            ur.days_json === r.days_json &&
-            ur.label === r.label &&
-            (rawEvent.mode === 'dateOnly' || (ur.start_min === r.start_min && ur.end_min === r.end_min))
-        );
-        const routineExceptions = matchingRoutine
-          ? safeParseJson<string[]>(matchingRoutine.exceptions_json, [])
-          : [];
-        const mergedExceptions = [...new Set([...ruleExceptions, ...routineExceptions])];
-        return {
-          id: r.id,
-          label: isOwner || r.is_public_label === 1 ? r.label : '',
-          days: safeParseJson<number[]>(r.days_json, []),
-          startMin: r.start_min,
-          endMin: r.end_min,
-          isPublicLabel: r.is_public_label === 1,
-          enabled: r.enabled === 1,
-          exceptions: mergedExceptions,
-        };
-      });
+      .map((r) => ({
+        id: r.id,
+        label: isOwner || r.is_public_label === 1 ? r.label : '',
+        days: safeParseJson<number[]>(r.days_json, []),
+        startMin: r.start_min,
+        endMin: r.end_min,
+        isPublicLabel: r.is_public_label === 1,
+        enabled: r.enabled === 1,
+        exceptions: safeParseJson<string[]>(r.exceptions_json, []),
+      }));
 
     const accountBusyBlocks: UserBusyBlockDTO[] = [
       ...rawBusyBlocks.map((b) => ({
@@ -1225,9 +1216,11 @@ export async function addParticipant(
     if (!name) {
       name = (user.global_name || user.username).trim().slice(0, 40);
     }
-    if (!requestedColor && user.default_color) {
-      requestedColor = user.default_color;
-    }
+    requestedColor = await ensureUserAccountColor(
+      repo,
+      user,
+      resolvedGuilds.map((g) => g.id)
+    );
   }
 
   if (!name) throw new ServiceError(400, 'MISSING_NAME');
@@ -1691,7 +1684,7 @@ export async function syncDiscordInterestedUsers(
 
     if (!existing) {
       const participantId = nanoid(10);
-      const color = userRow.default_color || PRESET_COLORS[count % PRESET_COLORS.length];
+      const color = await ensureUserAccountColor(repo, userRow, [rawEvent.discord_guild_id]);
       const nextStatus: ParticipantStatus =
         rawEvent.status === 'confirmed' || hasPersonalBusy ? 'responded' : 'pending';
       const ruleRows = copyUserRoutinesToRuleRows(participantId, savedRoutines, Date.now());
@@ -1989,8 +1982,152 @@ export async function markUserDayFree(
   });
 
   if (routinesChanged) {
-    await repo.replaceUserRoutines(userId, updatedRoutines);
+    await saveUserRoutines(userId, updatedRoutines);
   }
 
   return { clearedBlocksCount, exemptedRoutinesCount };
+}
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function normalizeDaysKey(daysJson: string): string {
+  const parsed = safeParseJson<number[]>(daysJson, []);
+  return [
+    ...new Set(parsed.map(Number).filter((d) => Number.isInteger(d) && d >= 0 && d <= 6)),
+  ]
+    .sort((a, b) => a - b)
+    .join(',');
+}
+
+function routineExactSig(r: {
+  label: string;
+  days_json: string;
+  start_min: number;
+  end_min: number;
+}): string {
+  return `${r.label.trim()}|${normalizeDaysKey(r.days_json)}|${r.start_min}|${r.end_min}`;
+}
+
+function findMatchingRoutineForEventRule(
+  entry: Pick<PollingParticipantRules, 'eventMode' | 'dayStartMin' | 'dayEndMin'>,
+  rule: RuleRow,
+  routines: UserRoutineRow[]
+): UserRoutineRow | undefined {
+  const ruleLabel = rule.label.trim();
+  const ruleDaysKey = normalizeDaysKey(rule.days_json);
+
+  const exact = routines.find(
+    (r) =>
+      r.label.trim() === ruleLabel &&
+      normalizeDaysKey(r.days_json) === ruleDaysKey &&
+      r.start_min === rule.start_min &&
+      r.end_min === rule.end_min
+  );
+  if (exact) return exact;
+
+  if (entry.eventMode === 'dateOnly') {
+    return routines.find(
+      (r) =>
+        r.label.trim() === ruleLabel &&
+        normalizeDaysKey(r.days_json) === ruleDaysKey
+    );
+  }
+
+  return routines.find((r) => {
+    if (r.label.trim() !== ruleLabel || normalizeDaysKey(r.days_json) !== ruleDaysKey) {
+      return false;
+    }
+    const clampedStart = Math.max(
+      entry.dayStartMin,
+      Math.min(entry.dayEndMin - SLOT_STEP_MIN, r.start_min)
+    );
+    const clampedEnd = Math.max(
+      clampedStart + SLOT_STEP_MIN,
+      Math.min(entry.dayEndMin, r.end_min)
+    );
+    return clampedStart === rule.start_min && clampedEnd === rule.end_min;
+  });
+}
+
+/**
+ * Replaces a user's Account Routines and propagates date-level exception adds/removals
+ * to matching rules on active polling events while preserving per-slot and confirmed snapshots.
+ */
+export async function saveUserRoutines(
+  userId: string,
+  nextRoutines: UserRoutineRow[]
+): Promise<UserRoutineRow[]> {
+  const repo = await getRepo();
+  const previousRoutines = await repo.getUserRoutines(userId);
+  const savedRoutines = await repo.replaceUserRoutines(userId, nextRoutines);
+
+  const prevById = new Map<string, UserRoutineRow>();
+  const prevBySig = new Map<string, UserRoutineRow>();
+  for (const prev of previousRoutines) {
+    prevById.set(prev.id, prev);
+    const sig = routineExactSig(prev);
+    if (!prevBySig.has(sig)) prevBySig.set(sig, prev);
+  }
+
+  const diffByRoutineId = new Map<
+    string,
+    { nextDates: Set<string>; removedDates: Set<string> }
+  >();
+  for (const nextRoutine of savedRoutines) {
+    const nextSig = routineExactSig(nextRoutine);
+    const byId = prevById.get(nextRoutine.id);
+    const prevRoutine =
+      byId && routineExactSig(byId) === nextSig
+        ? byId
+        : prevBySig.get(nextSig);
+
+    const prevDates = new Set(
+      safeParseJson<string[]>(prevRoutine?.exceptions_json, []).filter((d) => ISO_DATE_RE.test(d))
+    );
+    const nextDates = new Set(
+      safeParseJson<string[]>(nextRoutine.exceptions_json, []).filter((d) => ISO_DATE_RE.test(d))
+    );
+    const removedDates = new Set<string>();
+    for (const d of prevDates) {
+      if (!nextDates.has(d)) removedDates.add(d);
+    }
+    diffByRoutineId.set(nextRoutine.id, { nextDates, removedDates });
+  }
+
+  const pollingEntries = await repo.getPollingParticipantRulesByDiscordUser(userId);
+  const updates: Array<{ ruleId: string; exceptionsJson: string }> = [];
+  const touchedEventIdSet = new Set<string>();
+
+  for (const entry of pollingEntries) {
+    for (const rule of entry.rules) {
+      const matchedNext = findMatchingRoutineForEventRule(entry, rule, savedRoutines);
+      if (!matchedNext) continue;
+
+      const diff = diffByRoutineId.get(matchedNext.id);
+      if (!diff) continue;
+
+      const currentExceptions = safeParseJson<string[]>(rule.exceptions_json, []);
+      const retained = currentExceptions.filter(
+        (ex) => !(ISO_DATE_RE.test(ex) && diff.removedDates.has(ex))
+      );
+      const merged = [...new Set([...retained, ...diff.nextDates])].sort();
+      const currentNormalized = [...new Set(currentExceptions)].sort();
+
+      if (JSON.stringify(currentNormalized) !== JSON.stringify(merged)) {
+        updates.push({
+          ruleId: rule.id,
+          exceptionsJson: JSON.stringify(merged),
+        });
+        touchedEventIdSet.add(entry.eventId);
+      }
+    }
+  }
+
+  if (updates.length > 0) {
+    const touchedEventIds = [...touchedEventIdSet];
+    await repo.updateRuleExceptions(updates, touchedEventIds, Date.now());
+    await Promise.all(touchedEventIds.map((id) => repo.notifyEventUpdated(id)));
+  }
+
+  return savedRoutines;
 }

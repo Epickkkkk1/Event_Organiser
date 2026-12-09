@@ -1,7 +1,8 @@
 'use client';
 
 import { X } from 'lucide-react';
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { Alert, Badge, Card, cx } from '@/components/ui';
 import { getParticipantCellInfo, getUnitBusyDetails } from '@/lib/consensus';
@@ -42,6 +43,100 @@ function getHeatmapCellStyle(busyCount: number, respondedCount: number): string 
   if (ratio <= 0.34) return 'color-mix(in srgb, var(--warning) 20%, var(--card))';
   if (ratio <= 0.67) return 'color-mix(in srgb, var(--warning) 40%, var(--card))';
   return 'color-mix(in srgb, var(--error) 32%, var(--card))';
+}
+
+interface CalendarHoverTooltipProps {
+  hoverInfo: { key: string; x: number; y: number };
+  headerText: string;
+  freeHeader: string;
+  freeText: string;
+  busyHeader: string;
+  allFreeText: string;
+  busyList: { participant: ParticipantDTO; reasons: string[] }[];
+  tooltipHint: string;
+}
+
+function CalendarHoverTooltip({
+  hoverInfo,
+  headerText,
+  freeHeader,
+  freeText,
+  busyHeader,
+  allFreeText,
+  busyList,
+  tooltipHint,
+}: CalendarHoverTooltipProps) {
+  const tooltipRef = useRef<HTMLDivElement | null>(null);
+  const [coords, setCoords] = useState<{ left: number; top: number }>(() => ({
+    left: hoverInfo.x + 14,
+    top: hoverInfo.y + 14,
+  }));
+
+  useLayoutEffect(() => {
+    if (!tooltipRef.current) return;
+    const rect = tooltipRef.current.getBoundingClientRect();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const pad = 12;
+    const left = Math.max(pad, Math.min(vw - rect.width - pad, hoverInfo.x + 14));
+    const fitsBelow = hoverInfo.y + 14 + rect.height <= vh - pad;
+    const top = fitsBelow
+      ? hoverInfo.y + 14
+      : Math.max(pad, hoverInfo.y - rect.height - 14);
+    setCoords({ left, top });
+  }, [hoverInfo.x, hoverInfo.y, hoverInfo.key, busyList.length]);
+
+  if (typeof document === 'undefined') return null;
+
+  return createPortal(
+    <div
+      ref={tooltipRef}
+      className="hidden lg:block fixed z-50 pointer-events-none w-64 rounded-xl bg-white border border-slate-200 shadow-lg p-3 text-xs space-y-1.5 dark:bg-[#161d27] dark:border-[#2c384a]"
+      style={{
+        left: `${coords.left}px`,
+        top: `${coords.top}px`,
+      }}
+    >
+      <div className="font-semibold text-slate-900 dark:text-slate-100 border-b border-slate-200 dark:border-[#242e3d] pb-1.5">
+        {headerText}
+      </div>
+      <div className="text-xs text-slate-600 dark:text-slate-400">
+        <span className="font-semibold text-emerald-700 dark:text-emerald-400">{freeHeader}</span>{' '}
+        <span className="text-slate-800 dark:text-slate-200">{freeText}</span>
+      </div>
+      <div>
+        <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">{busyHeader}</div>
+        {busyList.length === 0 ? (
+          <div className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mt-1">
+            {allFreeText}
+          </div>
+        ) : (
+          <div className="space-y-1 mt-1">
+            {busyList.map(({ participant, reasons }) => (
+              <div key={participant.id} className="flex items-center justify-between gap-3 text-xs">
+                <span className="flex items-center gap-1.5 min-w-0">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0"
+                    style={{ backgroundColor: participant.color }}
+                  />
+                  <span className="truncate text-slate-900 dark:text-slate-100">
+                    {participant.name}
+                  </span>
+                </span>
+                <span className="text-slate-500 dark:text-slate-400 shrink-0">
+                  {[...new Set(reasons)].join(', ')}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+      <div className="pt-1.5 border-t border-slate-200 dark:border-[#242e3d] text-xs text-slate-500 dark:text-slate-400">
+        {tooltipHint}
+      </div>
+    </div>,
+    document.body
+  );
 }
 
 export function CalendarPanel({
@@ -558,7 +653,8 @@ export function CalendarPanel({
   const inspectedData = inspectedCellKey ? renderSlotDetails(inspectedCellKey) : null;
 
   return (
-    <Card padding="sm" className="space-y-3 relative">
+    <>
+      <Card padding="sm" className="space-y-3 relative">
       <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5 border-b border-slate-200 dark:border-[#242e3d]">
         <div className="space-y-0.5">
           <div className="flex flex-wrap items-center gap-2">
@@ -753,56 +849,23 @@ export function CalendarPanel({
           </>
         )}
       </div>
-
-      {hoverInfo && tooltipData && typeof window !== 'undefined' && (
-        <div
-          className="hidden lg:block fixed z-50 pointer-events-none w-64 rounded-xl bg-white border border-slate-200 shadow-lg p-3 text-xs space-y-1.5 dark:bg-[#161d27] dark:border-[#2c384a]"
-          style={{
-            left: `${Math.min(window.innerWidth - 270, hoverInfo.x + 14)}px`,
-            top: `${Math.min(window.innerHeight - 210, hoverInfo.y + 14)}px`,
-          }}
-        >
-          <div className="font-semibold text-slate-900 dark:text-slate-100 border-b border-slate-200 dark:border-[#242e3d] pb-1.5">
-            {tooltipData.headerText}
-          </div>
-          <div className="text-xs text-slate-600 dark:text-slate-400">
-            <span className="font-semibold text-emerald-700 dark:text-emerald-400">
-              {t('tooltipFreeHeader', {
-                free: tooltipData.details.freeList.length,
-                total: tooltipData.details.respondedCount,
-              })}
-            </span>{' '}
-            <span className="text-slate-800 dark:text-slate-200">{tooltipData.freeText}</span>
-          </div>
-          <div>
-            <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">
-              {t('tooltipBusyHeader', { n: tooltipData.details.busyList.length })}
-            </div>
-            {tooltipData.details.busyList.length === 0 ? (
-              <div className="text-xs text-emerald-700 dark:text-emerald-400 font-medium mt-1">
-                {t('tooltipAllFree', { n: tooltipData.details.respondedCount })}
-              </div>
-            ) : (
-              <div className="space-y-1 mt-1">
-                {tooltipData.details.busyList.map(({ participant, reasons }) => (
-                  <div key={participant.id} className="flex items-center justify-between gap-3 text-xs">
-                    <span className="flex items-center gap-1.5 min-w-0">
-                      <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: participant.color }} />
-                      <span className="truncate text-slate-900 dark:text-slate-100">{participant.name}</span>
-                    </span>
-                    <span className="text-slate-500 dark:text-slate-400 shrink-0">
-                      {[...new Set(reasons)].join(', ')}
-                    </span>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-          <div className="pt-1.5 border-t border-slate-200 dark:border-[#242e3d] text-xs text-slate-500 dark:text-slate-400">
-            {tooltipHint}
-          </div>
-        </div>
-      )}
     </Card>
+
+    {hoverInfo && tooltipData && (
+      <CalendarHoverTooltip
+        hoverInfo={hoverInfo}
+        headerText={tooltipData.headerText}
+        freeHeader={t('tooltipFreeHeader', {
+          free: tooltipData.details.freeList.length,
+          total: tooltipData.details.respondedCount,
+        })}
+        freeText={tooltipData.freeText}
+        busyHeader={t('tooltipBusyHeader', { n: tooltipData.details.busyList.length })}
+        allFreeText={t('tooltipAllFree', { n: tooltipData.details.respondedCount })}
+        busyList={tooltipData.details.busyList}
+        tooltipHint={tooltipHint}
+      />
+    )}
+    </>
   );
 }

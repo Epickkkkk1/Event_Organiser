@@ -2,6 +2,7 @@ import { nanoid } from 'nanoid';
 import { NextResponse } from 'next/server';
 import {
   getRepo,
+  saveUserRoutines,
   ServiceError,
   toUserRoutineDTO,
 } from '@/lib/server/eventService';
@@ -105,7 +106,7 @@ export async function PUT(req: Request) {
       };
     });
 
-    const saved = await repo.replaceUserRoutines(session.userId, rows);
+    const saved = await saveUserRoutines(session.userId, rows);
     return NextResponse.json({
       routines: saved.map(toUserRoutineDTO),
     });

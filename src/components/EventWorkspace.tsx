@@ -795,13 +795,13 @@ export function EventWorkspace({
     }
   };
 
-  const handleJoin = async (color: string, applySavedRoutines: boolean) => {
+  const handleJoin = async (applySavedRoutines: boolean) => {
     try {
       const res = await fetch(`/api/events/${eventId}/participants`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ color, applySavedRoutines }),
+        body: JSON.stringify({ applySavedRoutines }),
       });
       if (res.status === 401) {
         setShowJoinModal(true);
@@ -920,13 +920,15 @@ export function EventWorkspace({
         return;
       }
 
-      const existingKeys = new Set(
-        activeUser.recurringRules.map(
-          (r) => `${r.label}|${[...r.days].sort().join(',')}|${r.startMin}|${r.endMin}`
-        )
-      );
+      const existingBySig = new Map<string, number>();
+      const nextRules = activeUser.recurringRules.map((r, idx) => {
+        const sig = `${r.label}|${[...r.days].sort().join(',')}|${r.startMin}|${r.endMin}`;
+        if (!existingBySig.has(sig)) existingBySig.set(sig, idx);
+        return { ...r, exceptions: [...r.exceptions] };
+      });
 
-      const added: RecurringRule[] = [];
+      let addedCount = 0;
+      let mergedExceptionsCount = 0;
       for (const sr of enabledRoutines) {
         const clampedStart = Math.max(
           data.event.dayStartMin,
@@ -940,10 +942,21 @@ export function EventWorkspace({
         const endMin = data.event.mode === 'dateOnly' ? data.event.dayEndMin : clampedEnd;
         const label = sr.label || t('recurringBusyFallback');
         const sig = `${label}|${[...sr.days].sort().join(',')}|${startMin}|${endMin}`;
-        if (existingKeys.has(sig)) continue;
-        existingKeys.add(sig);
+        const existingIdx = existingBySig.get(sig);
+        if (existingIdx !== undefined) {
+          const target = nextRules[existingIdx];
+          const srExceptions = sr.exceptions || [];
+          const missing = srExceptions.filter((ex) => !target.exceptions.includes(ex));
+          if (missing.length > 0) {
+            target.exceptions = [...new Set([...target.exceptions, ...missing])].sort();
+            mergedExceptionsCount += 1;
+          }
+          continue;
+        }
+        existingBySig.set(sig, nextRules.length);
+        addedCount += 1;
 
-        added.push({
+        nextRules.push({
           id: `r-saved-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
           label,
           days: [...sr.days],
@@ -955,12 +968,11 @@ export function EventWorkspace({
         });
       }
 
-      if (added.length === 0) {
+      if (addedCount === 0 && mergedExceptionsCount === 0) {
         showToast(t('toastImportedRoutines', { n: 0 }), 'info');
         return;
       }
 
-      const nextRules = [...activeUser.recurringRules, ...added];
       setData((prev) =>
         prev
           ? {
@@ -973,7 +985,10 @@ export function EventWorkspace({
       );
       const ok = await persistParticipantUpdate(activeUser.id, { recurringRules: nextRules });
       if (ok) {
-        showToast(t('toastImportedRoutines', { n: added.length }), 'success');
+        showToast(
+          t('toastImportedRoutines', { n: addedCount > 0 ? addedCount : mergedExceptionsCount }),
+          'success'
+        );
       }
     } catch {
       showToast(t('toastActionFailed'), 'warning');
@@ -1208,19 +1223,19 @@ export function EventWorkspace({
       event={data.event}
       activeUser={activeUser}
       onOpenJoinModal={() => setShowJoinModal(true)}
-      onUpdateProfile={(name, color) => {
+      onUpdateProfile={(name) => {
         if (!activeUser) return;
         setData((prev) =>
           prev
             ? {
                 ...prev,
                 participants: prev.participants.map((p) =>
-                  p.id === activeUser.id ? { ...p, name, color } : p
+                  p.id === activeUser.id ? { ...p, name } : p
                 ),
               }
             : prev
         );
-        persistParticipantUpdate(activeUser.id, { name, color }).then((ok) => {
+        persistParticipantUpdate(activeUser.id, { name }).then((ok) => {
           if (ok) showToast(t('toastProfileSaved'), 'success');
         });
       }}
@@ -1425,7 +1440,6 @@ export function EventWorkspace({
       {showJoinModal && (
         <JoinModal
           eventId={eventId}
-          participants={data.participants}
           onClose={() => setShowJoinModal(false)}
           onJoin={handleJoin}
         />

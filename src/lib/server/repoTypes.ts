@@ -94,6 +94,15 @@ export interface RuleRow {
   created_at: number;
 }
 
+export interface PollingParticipantRules {
+  eventId: string;
+  eventMode: EventMode;
+  dayStartMin: number;
+  dayEndMin: number;
+  participantId: string;
+  rules: RuleRow[];
+}
+
 export interface EventRepository {
   insertEventAndHost(eventRow: EventRow, hostParticipantRow: ParticipantRow): Promise<void>;
   getEventById(eventId: string): Promise<EventRow | undefined>;
@@ -172,9 +181,20 @@ export interface EventRepository {
   }): Promise<UserRow>;
   getUserById(userId: string): Promise<UserRow | undefined>;
   updateUserDefaultColor(userId: string, defaultColor: string | null, updatedAt?: number): Promise<void>;
+  updateParticipantColorByDiscordUser(
+    discordUserId: string,
+    color: string,
+    updatedAt?: number
+  ): Promise<string[]>;
   getUserRoutines(userId: string): Promise<UserRoutineRow[]>;
   getUserRoutinesByUserIds(userIds: string[]): Promise<UserRoutineRow[]>;
   replaceUserRoutines(userId: string, routines: UserRoutineRow[]): Promise<UserRoutineRow[]>;
+  getPollingParticipantRulesByDiscordUser(discordUserId: string): Promise<PollingParticipantRules[]>;
+  updateRuleExceptions(
+    updates: Array<{ ruleId: string; exceptionsJson: string }>,
+    eventIds: string[],
+    updatedAt: number
+  ): Promise<void>;
   getUserBusyBlocks(userId: string): Promise<UserBusyBlockRow[]>;
   getUserBusyBlocksByUserIds(userIds: string[]): Promise<UserBusyBlockRow[]>;
   insertUserBusyBlock(row: UserBusyBlockRow): Promise<UserBusyBlockRow>;

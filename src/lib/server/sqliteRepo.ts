@@ -5,6 +5,7 @@ import type {
   EventRepository,
   EventRow,
   ParticipantRow,
+  PollingParticipantRules,
   RuleRow,
   UserBusyBlockRow,
   UserRoutineRow,
@@ -356,6 +357,34 @@ const sqliteRepo: EventRepository = {
     );
   },
 
+  async updateParticipantColorByDiscordUser(discordUserId, color, updatedAt) {
+    const db = getDb();
+    const ts = updatedAt ?? Date.now();
+    db.exec('BEGIN');
+    try {
+      const rows = db
+        .prepare('SELECT DISTINCT event_id FROM participants WHERE discord_user_id = ?')
+        .all(discordUserId) as Array<{ event_id: string }>;
+      const eventIds = [...new Set(rows.map((r) => r.event_id).filter(Boolean))];
+      if (eventIds.length > 0) {
+        db.prepare('UPDATE participants SET color = ? WHERE discord_user_id = ?').run(
+          color,
+          discordUserId
+        );
+        const placeholders = eventIds.map(() => '?').join(',');
+        db.prepare(`UPDATE events SET updated_at = ? WHERE id IN (${placeholders})`).run(
+          ts,
+          ...eventIds
+        );
+      }
+      db.exec('COMMIT');
+      return eventIds;
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  },
+
   async getUserRoutines(userId) {
     const db = getDb();
     return toPlainAll(
@@ -551,6 +580,81 @@ const sqliteRepo: EventRepository = {
       )
       .all(...uniqueIds) as unknown as EventRow[];
     return toPlainAll(rows);
+  },
+
+  async getPollingParticipantRulesByDiscordUser(discordUserId) {
+    const db = getDb();
+    const partEventRows = db
+      .prepare(
+        `SELECT p.id AS participant_id, e.id AS event_id, e.mode, e.day_start_min, e.day_end_min
+         FROM participants p
+         INNER JOIN events e ON e.id = p.event_id
+         WHERE p.discord_user_id = ?
+           AND e.status = 'polling'`
+      )
+      .all(discordUserId) as Array<{
+      participant_id: string;
+      event_id: string;
+      mode: EventRow['mode'];
+      day_start_min: number;
+      day_end_min: number;
+    }>;
+
+    if (partEventRows.length === 0) return [];
+
+    const participantIds = [...new Set(partEventRows.map((r) => r.participant_id))];
+    const placeholders = participantIds.map(() => '?').join(',');
+    const ruleRows = toPlainAll(
+      db
+        .prepare(
+          `SELECT * FROM recurring_rules
+           WHERE participant_id IN (${placeholders})
+           ORDER BY created_at ASC`
+        )
+        .all(...participantIds) as unknown as RuleRow[]
+    );
+
+    const rulesByParticipant = new Map<string, RuleRow[]>();
+    for (const rule of ruleRows) {
+      const bucket = rulesByParticipant.get(rule.participant_id) || [];
+      bucket.push(rule);
+      rulesByParticipant.set(rule.participant_id, bucket);
+    }
+
+    const results: PollingParticipantRules[] = partEventRows.map((row) => ({
+      eventId: row.event_id,
+      eventMode: row.mode,
+      dayStartMin: Number(row.day_start_min),
+      dayEndMin: Number(row.day_end_min),
+      participantId: row.participant_id,
+      rules: rulesByParticipant.get(row.participant_id) || [],
+    }));
+    return results;
+  },
+
+  async updateRuleExceptions(updates, eventIds, updatedAt) {
+    if (updates.length === 0) return;
+    const db = getDb();
+    const uniqueEventIds = [
+      ...new Set(eventIds.filter((id) => typeof id === 'string' && id.length > 0)),
+    ];
+    db.exec('BEGIN');
+    try {
+      const updateRuleStmt = db.prepare(
+        'UPDATE recurring_rules SET exceptions_json = ? WHERE id = ?'
+      );
+      for (const u of updates) {
+        updateRuleStmt.run(u.exceptionsJson, u.ruleId);
+      }
+      const updateEventStmt = db.prepare('UPDATE events SET updated_at = ? WHERE id = ?');
+      for (const eventId of uniqueEventIds) {
+        updateEventStmt.run(updatedAt, eventId);
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
   },
 };
 

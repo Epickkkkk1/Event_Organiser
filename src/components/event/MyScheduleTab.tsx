@@ -1,9 +1,9 @@
 'use client';
 
 import { Download, Upload, X } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
-import { ColorPicker } from '@/components/ColorPicker';
 import { DatePicker } from '@/components/DatePicker';
 import { Alert, Button, cx } from '@/components/ui';
 import { summarizeManualRanges, summarizeRuleExceptions } from '@/lib/consensus';
@@ -14,7 +14,7 @@ interface MyScheduleTabProps {
   event: EventDTO;
   activeUser: ParticipantDTO | null;
   onOpenJoinModal: () => void;
-  onUpdateProfile: (name: string, color: string) => void;
+  onUpdateProfile: (name: string) => void;
   onConfirmAvailability: () => void;
   onMarkAllFree: () => void;
   onUpdateSchedule: (nextManualBusy: string[], nextRules: RecurringRule[]) => void;
@@ -40,7 +40,6 @@ export function MyScheduleTab({
 }: MyScheduleTabProps) {
   const { lang, t } = useAppPreferences();
   const [editName, setEditName] = useState(activeUser?.name || '');
-  const [editColor, setEditColor] = useState(activeUser?.color || '');
   const [importingRoutines, setImportingRoutines] = useState(false);
   const [savingRoutines, setSavingRoutines] = useState(false);
 
@@ -61,9 +60,8 @@ export function MyScheduleTab({
   useEffect(() => {
     if (activeUser) {
       setEditName(activeUser.name);
-      setEditColor(activeUser.color);
     }
-  }, [activeUser?.id, activeUser?.name, activeUser?.color]);
+  }, [activeUser?.id, activeUser?.name]);
 
   useEffect(() => {
     setManualStartDate(event.searchStart);
@@ -100,7 +98,7 @@ export function MyScheduleTab({
     e.preventDefault();
     const trimmed = editName.trim();
     if (!trimmed) return;
-    onUpdateProfile(trimmed, editColor);
+    onUpdateProfile(trimmed);
   };
 
   const handleAddManual = (e: React.FormEvent) => {
@@ -231,7 +229,21 @@ export function MyScheduleTab({
             {t('updateProfileBtn')}
           </Button>
         </div>
-        <ColorPicker value={editColor} onChange={setEditColor} size="sm" />
+        <div className="flex items-center justify-between gap-2 pt-0.5 text-xs text-slate-600 dark:text-slate-400">
+          <span className="inline-flex items-center gap-1.5">
+            <span
+              className="h-2.5 w-2.5 rounded-full border border-black/15 dark:border-white/20 shrink-0"
+              style={{ backgroundColor: activeUser.color }}
+            />
+            <span>{t('accountColorLabel')}</span>
+          </span>
+          <Link
+            href="/account"
+            className="font-medium text-brand-700 hover:underline dark:text-teal-400"
+          >
+            {t('changeColorInAccount')}
+          </Link>
+        </div>
       </form>
 
       <div className="space-y-2.5">
