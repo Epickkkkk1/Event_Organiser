@@ -234,7 +234,40 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
     const alreadyAllDayBusy = viewerBlocksOnSelectedDate.some(
       (b) => b.dateStart === activeDate && b.dateEnd === activeDate && b.startMin === null && b.endMin === null
     );
-    if (alreadyAllDayBusy) return;
+    if (alreadyAllDayBusy || !viewerId) return;
+
+    const prevData = data;
+    const tempId = `temp-${Date.now()}`;
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            members: prev.members.map((m) =>
+              m.id === viewerId
+                ? {
+                    ...m,
+                    busyBlocks: [
+                      ...m.busyBlocks,
+                      {
+                        id: tempId,
+                        userId: viewerId,
+                        dateStart: activeDate,
+                        dateEnd: activeDate,
+                        startMin: null,
+                        endMin: null,
+                        label: '',
+                        isPublicLabel: false,
+                        createdAt: Date.now(),
+                        source: 'manual',
+                      },
+                    ],
+                  }
+                : m
+            ),
+          }
+        : prev
+    );
+
     setTogglingBusy(true);
     try {
       const res = await fetch('/api/me/busy-blocks', {
@@ -251,11 +284,13 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
         }),
       });
       if (!res.ok) {
+        setData(prevData);
         setActionError(t('toastActionFailed'));
         return;
       }
       await fetchCalendar(month);
     } catch {
+      setData(prevData);
       setActionError(t('toastActionFailed'));
     } finally {
       setTogglingBusy(false);
@@ -265,6 +300,45 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
   const handleMarkDayFree = async () => {
     setActionError('');
     setDayFreeNote('');
+    if (!viewerId) return;
+
+    const prevData = data;
+    const wd = getWeekdayMon0(activeDate);
+    setData((prev) =>
+      prev
+        ? {
+            ...prev,
+            members: prev.members.map((m) => {
+              if (m.id !== viewerId) return m;
+              const nextBlocks: typeof m.busyBlocks = [];
+              for (const b of m.busyBlocks) {
+                if (b.source === 'confirmedEvent' || activeDate < b.dateStart || activeDate > b.dateEnd) {
+                  nextBlocks.push(b);
+                  continue;
+                }
+                if (b.dateStart < activeDate) {
+                  nextBlocks.push({ ...b, id: `${b.id}-l`, dateEnd: addDays(activeDate, -1) });
+                }
+                if (b.dateEnd > activeDate) {
+                  nextBlocks.push({ ...b, id: `${b.id}-r`, dateStart: addDays(activeDate, 1) });
+                }
+              }
+              const nextRoutines = m.routines.map((r) =>
+                r.enabled && r.days.includes(wd)
+                  ? {
+                      ...r,
+                      exceptions: r.exceptions.includes(activeDate)
+                        ? r.exceptions
+                        : [...r.exceptions, activeDate],
+                    }
+                  : r
+              );
+              return { ...m, busyBlocks: nextBlocks, routines: nextRoutines };
+            }),
+          }
+        : prev
+    );
+
     setTogglingBusy(true);
     try {
       const res = await fetch('/api/me/day-free', {
@@ -274,6 +348,7 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
         body: JSON.stringify({ date: activeDate }),
       });
       if (!res.ok) {
+        setData(prevData);
         setActionError(t('toastActionFailed'));
         return;
       }
@@ -288,6 +363,7 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
         setDayFreeNote(t('dayFreeConfirmedNote'));
       }
     } catch {
+      setData(prevData);
       setActionError(t('toastActionFailed'));
     } finally {
       setTogglingBusy(false);
@@ -331,13 +407,36 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
   };
 
   const handleDeleteBlock = async (blockId: string) => {
+    const prevData = data;
+    if (viewerId) {
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              members: prev.members.map((m) =>
+                m.id === viewerId
+                  ? { ...m, busyBlocks: m.busyBlocks.filter((b) => b.id !== blockId) }
+                  : m
+              ),
+            }
+          : prev
+      );
+    }
     setTogglingBusy(true);
     try {
-      await fetch(`/api/me/busy-blocks?id=${encodeURIComponent(blockId)}`, {
+      const res = await fetch(`/api/me/busy-blocks?id=${encodeURIComponent(blockId)}`, {
         method: 'DELETE',
         credentials: 'include',
       });
+      if (!res.ok) {
+        setData(prevData);
+        setActionError(t('toastActionFailed'));
+        return;
+      }
       await fetchCalendar(month);
+    } catch {
+      setData(prevData);
+      setActionError(t('toastActionFailed'));
     } finally {
       setTogglingBusy(false);
     }

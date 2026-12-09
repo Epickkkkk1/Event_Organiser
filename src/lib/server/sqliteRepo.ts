@@ -462,6 +462,44 @@ const sqliteRepo: EventRepository = {
     db.prepare('DELETE FROM user_busy_blocks WHERE id = ? AND user_id = ?').run(blockId, userId);
   },
 
+  async syncUserBusyBlocksBatch(userId, deleteIds, insertRows) {
+    if (deleteIds.length === 0 && insertRows.length === 0) return;
+    const db = getDb();
+    db.exec('BEGIN');
+    try {
+      if (deleteIds.length > 0) {
+        const placeholders = deleteIds.map(() => '?').join(',');
+        db.prepare(
+          `DELETE FROM user_busy_blocks WHERE user_id = ? AND id IN (${placeholders})`
+        ).run(userId, ...deleteIds);
+      }
+      if (insertRows.length > 0) {
+        const stmt = db.prepare(
+          `INSERT INTO user_busy_blocks (
+            id, user_id, date_start, date_end, start_min, end_min, label, is_public_label, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        );
+        for (const row of insertRows) {
+          stmt.run(
+            row.id,
+            row.user_id,
+            row.date_start,
+            row.date_end,
+            row.start_min,
+            row.end_min,
+            row.label,
+            row.is_public_label,
+            row.created_at
+          );
+        }
+      }
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  },
+
   async listUsersSharingGuilds(userId, guildIds) {
     const db = getDb();
     const rows = toPlainAll(

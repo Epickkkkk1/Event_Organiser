@@ -376,5 +376,55 @@ describe('SQLite Migration & Auth Repository Methods', () => {
 
     const userEvents = await repo.listEventsForUser('du-1', ['guild-42']);
     expect(userEvents.map((e) => e.id)).toEqual(['ev-guild', 'ev-hosted']);
+
+    // Batch diff sync preserves untouched blocks and handles empty/partial updates cleanly
+    await repo.syncUserBusyBlocksBatch('du-1', [], []);
+    await repo.syncUserBusyBlocksBatch(
+      'du-1',
+      [],
+      [
+        {
+          id: 'evsync:ev1:2026-12-10:540:600',
+          user_id: 'du-1',
+          date_start: '2026-12-10',
+          date_end: '2026-12-10',
+          start_min: 540,
+          end_min: 600,
+          label: '',
+          is_public_label: 0,
+          created_at: 1000,
+        },
+        {
+          id: 'manual-keep',
+          user_id: 'du-1',
+          date_start: '2026-12-11',
+          date_end: '2026-12-11',
+          start_min: null,
+          end_min: null,
+          label: 'Trip',
+          is_public_label: 1,
+          created_at: 1001,
+        },
+      ]
+    );
+    await repo.syncUserBusyBlocksBatch(
+      'du-1',
+      ['evsync:ev1:2026-12-10:540:600'],
+      [
+        {
+          id: 'evsync:ev1:2026-12-10:540:615',
+          user_id: 'du-1',
+          date_start: '2026-12-10',
+          date_end: '2026-12-10',
+          start_min: 540,
+          end_min: 615,
+          label: '',
+          is_public_label: 0,
+          created_at: 1002,
+        },
+      ]
+    );
+    const blocks = await repo.getUserBusyBlocks('du-1');
+    expect(blocks.map((b) => b.id)).toEqual(['evsync:ev1:2026-12-10:540:615', 'manual-keep']);
   });
 });

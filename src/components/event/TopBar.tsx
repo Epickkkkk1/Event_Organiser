@@ -311,13 +311,13 @@ export function TopBar({
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-2 text-xs">
-        <div className="flex items-center gap-2.5 rounded-lg bg-slate-50 border border-slate-200 dark:bg-[#131922] dark:border-[#242e3d] px-3 py-2 min-w-0">
-          <Calendar className="w-4 h-4 shrink-0 text-brand-700 dark:text-teal-400" aria-hidden="true" />
-          <div className="min-w-0">
+        <div className="flex items-start gap-2.5 rounded-lg bg-slate-50 border border-slate-200 dark:bg-[#131922] dark:border-[#242e3d] px-3 py-2 min-w-0">
+          <Calendar className="w-4 h-4 mt-0.5 shrink-0 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
               {event.status === 'confirmed' ? t('confirmedDate') : t('dateWindow')}
             </div>
-            <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <div className="font-semibold text-slate-900 dark:text-slate-100 break-words leading-snug">
               {dateDisplay}
               {event.status === 'polling' && (
                 <span className="hidden sm:inline ml-1 font-medium text-brand-700 dark:text-teal-400">
@@ -328,31 +328,33 @@ export function TopBar({
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 rounded-lg bg-slate-50 border border-slate-200 dark:bg-[#131922] dark:border-[#242e3d] px-3 py-2 min-w-0">
-          <Clock className="w-4 h-4 shrink-0 text-brand-700 dark:text-teal-400" aria-hidden="true" />
-          <div className="min-w-0">
+        <div className="flex items-start gap-2.5 rounded-lg bg-slate-50 border border-slate-200 dark:bg-[#131922] dark:border-[#242e3d] px-3 py-2 min-w-0">
+          <Clock className="w-4 h-4 mt-0.5 shrink-0 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
             <div className="text-[11px] text-slate-500 dark:text-slate-400">
               {event.status === 'confirmed' ? t('confirmedTime') : t('timeWindow')}
             </div>
-            <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">{timeDisplay}</div>
+            <div className="font-semibold text-slate-900 dark:text-slate-100 break-words leading-snug">
+              {timeDisplay}
+            </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 rounded-lg bg-slate-50 border border-slate-200 dark:bg-[#131922] dark:border-[#242e3d] px-3 py-2 min-w-0">
-          <MapPin className="w-4 h-4 shrink-0 text-brand-700 dark:text-teal-400" aria-hidden="true" />
-          <div className="min-w-0">
+        <div className="flex items-start gap-2.5 rounded-lg bg-slate-50 border border-slate-200 dark:bg-[#131922] dark:border-[#242e3d] px-3 py-2 min-w-0">
+          <MapPin className="w-4 h-4 mt-0.5 shrink-0 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
             <div className="text-[11px] text-slate-500 dark:text-slate-400">{t('locationLabel')}</div>
-            <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <div className="font-semibold text-slate-900 dark:text-slate-100 break-words leading-snug">
               {event.location || t('tbd')}
             </div>
           </div>
         </div>
 
-        <div className="flex items-center gap-2.5 rounded-lg bg-slate-50 border border-slate-200 dark:bg-[#131922] dark:border-[#242e3d] px-3 py-2 min-w-0">
-          <AlertTriangle className="w-4 h-4 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
-          <div className="min-w-0">
+        <div className="flex items-start gap-2.5 rounded-lg bg-slate-50 border border-slate-200 dark:bg-[#131922] dark:border-[#242e3d] px-3 py-2 min-w-0">
+          <AlertTriangle className="w-4 h-4 mt-0.5 shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+          <div className="min-w-0 flex-1">
             <div className="text-[11px] text-slate-500 dark:text-slate-400">{t('respondBy')}</div>
-            <div className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+            <div className="font-semibold text-slate-900 dark:text-slate-100 break-words leading-snug">
               {event.deadline ? formatDeadline(event.deadline, lang) : t('noDeadline')}
             </div>
           </div>

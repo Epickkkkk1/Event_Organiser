@@ -15,7 +15,13 @@ const INPUT_CLASS =
 
 const TIME_STEPS: number[] = Array.from({ length: 97 }, (_, i) => i * 15);
 
-export function AccountBusyBlocksPanel() {
+export function AccountBusyBlocksPanel({
+  refreshKey = 0,
+  onChanged,
+}: {
+  refreshKey?: number;
+  onChanged?: () => void;
+} = {}) {
   const { lang, t } = useAppPreferences();
   const { user } = useAuth();
   const today = getTodayDateStr();
@@ -63,7 +69,7 @@ export function AccountBusyBlocksPanel() {
 
   useEffect(() => {
     fetchBlocks();
-  }, [fetchBlocks]);
+  }, [fetchBlocks, refreshKey]);
 
   if (!user) return null;
 
@@ -116,6 +122,7 @@ export function AccountBusyBlocksPanel() {
       }
       setLabel('');
       setSavedNotice(true);
+      onChanged?.();
       window.setTimeout(() => setSavedNotice(false), 2400);
     } catch {
       setFormError(t('toastActionFailed'));
@@ -138,6 +145,7 @@ export function AccountBusyBlocksPanel() {
         } else {
           setBlocks((prev) => prev.filter((b) => b.id !== id));
         }
+        onChanged?.();
       }
     } finally {
       setDeletingId(null);

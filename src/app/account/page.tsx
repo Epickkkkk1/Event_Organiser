@@ -16,6 +16,7 @@ import { AccountBusyBlocksPanel } from '@/components/AccountBusyBlocksPanel';
 import { AccountRoutinesPanel } from '@/components/AccountRoutinesPanel';
 import { useAuth, type DevPersona } from '@/components/AuthProvider';
 import { ColorPicker } from '@/components/ColorPicker';
+import { PersonalCalendar } from '@/components/PersonalCalendar';
 import { SignInGate } from '@/components/SignInGate';
 import { UserAvatar } from '@/components/UserAvatar';
 import {
@@ -50,6 +51,8 @@ function AccountContent() {
   const [switchingPersona, setSwitchingPersona] = useState<DevPersona | null>(
     null
   );
+  const [scheduleRefreshKey, setScheduleRefreshKey] = useState(0);
+  const bumpScheduleRefresh = () => setScheduleRefreshKey((k) => k + 1);
 
   const oauthError = searchParams?.get('error');
 
@@ -278,8 +281,18 @@ function AccountContent() {
 
       {user ? (
         <>
-          <AccountBusyBlocksPanel />
-          <AccountRoutinesPanel />
+          <PersonalCalendar
+            refreshKey={scheduleRefreshKey}
+            onScheduleChanged={bumpScheduleRefresh}
+          />
+          <AccountBusyBlocksPanel
+            refreshKey={scheduleRefreshKey}
+            onChanged={bumpScheduleRefresh}
+          />
+          <AccountRoutinesPanel
+            refreshKey={scheduleRefreshKey}
+            onChanged={bumpScheduleRefresh}
+          />
         </>
       ) : null}
 

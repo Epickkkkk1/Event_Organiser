@@ -179,6 +179,11 @@ export interface EventRepository {
   getUserBusyBlocksByUserIds(userIds: string[]): Promise<UserBusyBlockRow[]>;
   insertUserBusyBlock(row: UserBusyBlockRow): Promise<UserBusyBlockRow>;
   deleteUserBusyBlock(userId: string, blockId: string): Promise<void>;
+  syncUserBusyBlocksBatch(
+    userId: string,
+    deleteIds: string[],
+    insertRows: UserBusyBlockRow[]
+  ): Promise<void>;
   listUsersSharingGuilds(userId: string, guildIds: string[]): Promise<UserRow[]>;
   listEventsForUser(userId: string, guildIds: string[]): Promise<EventRow[]>;
   listConfirmedEventsForUserIds(userIds: string[]): Promise<EventRow[]>;

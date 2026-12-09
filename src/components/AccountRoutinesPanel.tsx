@@ -58,7 +58,13 @@ const DEFAULT_DRAFT: RoutineDraft = {
 
 type SyncStatus = 'idle' | 'saving' | 'saved' | 'error';
 
-export function AccountRoutinesPanel() {
+export function AccountRoutinesPanel({
+  refreshKey = 0,
+  onChanged,
+}: {
+  refreshKey?: number;
+  onChanged?: () => void;
+} = {}) {
   const { lang, t } = useAppPreferences();
   const { user } = useAuth();
   const [routines, setRoutines] = useState<UserRoutineDTO[]>([]);
@@ -102,7 +108,7 @@ export function AccountRoutinesPanel() {
 
   useEffect(() => {
     fetchRoutines();
-  }, [fetchRoutines]);
+  }, [fetchRoutines, refreshKey]);
 
   if (!user) return null;
 
@@ -140,6 +146,7 @@ export function AccountRoutinesPanel() {
         setRoutines(data.routines);
       }
       setSyncStatus('saved');
+      onChanged?.();
       return true;
     } catch {
       setRoutines(prev);

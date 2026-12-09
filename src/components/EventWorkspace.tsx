@@ -110,6 +110,17 @@ export function EventWorkspace({
     latestRules: null,
   });
 
+  const mutationSeqRef = useRef(0);
+  const inFlightMutationsRef = useRef(0);
+  const queuedSchedulePatchRef = useRef<{
+    pid: string;
+    manualBusy: string[];
+    recurringRules: RecurringRule[];
+  } | null>(null);
+  const flushingScheduleRef = useRef(false);
+  const needsRefetchAfterMutationRef = useRef(false);
+  const fetchEventRef = useRef<() => Promise<void>>(async () => {});
+
   const showToast = useCallback((msg: string, tone: 'info' | 'success' | 'warning' = 'info') => {
     const id = Date.now() + Math.random();
     setToasts((prev) => [...prev, { id, msg, tone }]);
@@ -119,7 +130,15 @@ export function EventWorkspace({
   }, []);
 
   const fetchEvent = useCallback(async () => {
-    if (dragRef.current.active) return;
+    if (
+      dragRef.current.active ||
+      inFlightMutationsRef.current > 0 ||
+      queuedSchedulePatchRef.current !== null
+    ) {
+      needsRefetchAfterMutationRef.current = true;
+      return;
+    }
+    const seqAtStart = mutationSeqRef.current;
     if (dataRef.current === null) {
       setFetchingEvent(true);
     }
@@ -146,6 +165,15 @@ export function EventWorkspace({
       if (!res.ok) return;
 
       const fresh = (await res.json()) as EventResponseDTO;
+      if (
+        dragRef.current.active ||
+        inFlightMutationsRef.current > 0 ||
+        queuedSchedulePatchRef.current !== null ||
+        seqAtStart !== mutationSeqRef.current
+      ) {
+        needsRefetchAfterMutationRef.current = true;
+        return;
+      }
       setData(fresh);
       setErrorCode(null);
 
@@ -167,6 +195,8 @@ export function EventWorkspace({
       setFetchingEvent(false);
     }
   }, [eventId, showToast, t]);
+
+  fetchEventRef.current = fetchEvent;
 
   // Refetch event whenever auth resolves or user changes (including auto-refetch after SignInGate)
   useEffect(() => {
@@ -276,6 +306,68 @@ export function EventWorkspace({
     return consensus.matches.find((m) => m.id === previewMatchId) || null;
   }, [data, previewMatchId, consensus.matches]);
 
+  const flushScheduleQueue = useCallback(async () => {
+    if (flushingScheduleRef.current) return;
+    flushingScheduleRef.current = true;
+    try {
+      while (queuedSchedulePatchRef.current) {
+        const job = queuedSchedulePatchRef.current;
+        queuedSchedulePatchRef.current = null;
+        const mySeq = mutationSeqRef.current;
+        inFlightMutationsRef.current += 1;
+        try {
+          const res = await fetch(`/api/events/${eventId}/participants/${job.pid}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+              manualBusy: job.manualBusy,
+              recurringRules: job.recurringRules,
+            }),
+          });
+          if (!res.ok) {
+            if (!queuedSchedulePatchRef.current && mySeq === mutationSeqRef.current) {
+              showToast(t('toastActionFailed'), 'warning');
+              needsRefetchAfterMutationRef.current = true;
+            }
+          } else {
+            const updated = (await res.json()) as EventResponseDTO;
+            if (!queuedSchedulePatchRef.current && mySeq === mutationSeqRef.current && !dragRef.current.active) {
+              setData(updated);
+            }
+          }
+        } catch {
+          if (!queuedSchedulePatchRef.current && mySeq === mutationSeqRef.current) {
+            showToast(t('toastActionFailed'), 'warning');
+            needsRefetchAfterMutationRef.current = true;
+          }
+        } finally {
+          inFlightMutationsRef.current -= 1;
+        }
+      }
+    } finally {
+      flushingScheduleRef.current = false;
+      if (
+        needsRefetchAfterMutationRef.current &&
+        !dragRef.current.active &&
+        inFlightMutationsRef.current === 0 &&
+        queuedSchedulePatchRef.current === null
+      ) {
+        needsRefetchAfterMutationRef.current = false;
+        void fetchEventRef.current();
+      }
+    }
+  }, [eventId, showToast, t]);
+
+  const enqueueScheduleUpdate = useCallback(
+    (pid: string, manualBusy: string[], recurringRules: RecurringRule[]) => {
+      mutationSeqRef.current += 1;
+      queuedSchedulePatchRef.current = { pid, manualBusy, recurringRules };
+      void flushScheduleQueue();
+    },
+    [flushScheduleQueue]
+  );
+
   const persistParticipantUpdate = useCallback(
     async (
       pid: string,
@@ -288,6 +380,8 @@ export function EventWorkspace({
         recurringRules?: RecurringRule[];
       }
     ) => {
+      const mySeq = ++mutationSeqRef.current;
+      inFlightMutationsRef.current += 1;
       try {
         const res = await fetch(`/api/events/${eventId}/participants/${pid}`, {
           method: 'PATCH',
@@ -297,63 +391,80 @@ export function EventWorkspace({
         });
         if (!res.ok) {
           showToast(t('toastActionFailed'), 'warning');
-          fetchEvent();
+          needsRefetchAfterMutationRef.current = true;
           return false;
         }
         const updated = (await res.json()) as EventResponseDTO;
-        setData(updated);
+        if (
+          mySeq === mutationSeqRef.current &&
+          queuedSchedulePatchRef.current === null &&
+          !dragRef.current.active
+        ) {
+          setData(updated);
+        }
         return true;
       } catch {
         showToast(t('toastActionFailed'), 'warning');
-        fetchEvent();
+        needsRefetchAfterMutationRef.current = true;
         return false;
+      } finally {
+        inFlightMutationsRef.current -= 1;
+        if (
+          needsRefetchAfterMutationRef.current &&
+          !dragRef.current.active &&
+          inFlightMutationsRef.current === 0 &&
+          queuedSchedulePatchRef.current === null
+        ) {
+          needsRefetchAfterMutationRef.current = false;
+          void fetchEventRef.current();
+        }
       }
     },
-    [eventId, fetchEvent, showToast, t]
+    [eventId, showToast, t]
   );
 
   // Drag Painting Helpers
-  const computeDragSpanKeys = useCallback(
-    (startKey: string, endKey: string): string[] => {
-      if (!data) return [];
-      if (data.event.mode === 'dateOnly') {
-        const a = startKey <= endKey ? startKey : endKey;
-        const b = startKey <= endKey ? endKey : startKey;
-        return getDateRangeArray(a, b).filter(
-          (d) => d >= data.event.searchStart && d <= data.event.searchEnd
-        );
-      }
-      const s = parseCellKey('timeSlot', startKey);
-      const e = parseCellKey('timeSlot', endKey);
-      const dMin = s.dateStr <= e.dateStr ? s.dateStr : e.dateStr;
-      const dMax = s.dateStr <= e.dateStr ? e.dateStr : s.dateStr;
-      const mMin = Math.min(s.minute ?? 0, e.minute ?? 0);
-      const mMax = Math.max(s.minute ?? 0, e.minute ?? 0);
-      const keys: string[] = [];
-      for (const d of getDateRangeArray(dMin, dMax)) {
-        if (d < data.event.searchStart || d > data.event.searchEnd) continue;
-        for (let m = mMin; m <= mMax; m += SLOT_STEP_MIN) {
-          if (m >= data.event.dayStartMin && m < data.event.dayEndMin) {
-            keys.push(`${d}|${m}`);
-          }
+  const computeDragSpanKeys = useCallback((startKey: string, endKey: string): string[] => {
+    const currentData = dataRef.current;
+    if (!currentData) return [];
+    if (currentData.event.mode === 'dateOnly') {
+      const a = startKey <= endKey ? startKey : endKey;
+      const b = startKey <= endKey ? endKey : startKey;
+      return getDateRangeArray(a, b).filter(
+        (d) => d >= currentData.event.searchStart && d <= currentData.event.searchEnd
+      );
+    }
+    const s = parseCellKey('timeSlot', startKey);
+    const e = parseCellKey('timeSlot', endKey);
+    const dMin = s.dateStr <= e.dateStr ? s.dateStr : e.dateStr;
+    const dMax = s.dateStr <= e.dateStr ? e.dateStr : s.dateStr;
+    const mMin = Math.min(s.minute ?? 0, e.minute ?? 0);
+    const mMax = Math.max(s.minute ?? 0, e.minute ?? 0);
+    const keys: string[] = [];
+    for (const d of getDateRangeArray(dMin, dMax)) {
+      if (d < currentData.event.searchStart || d > currentData.event.searchEnd) continue;
+      for (let m = mMin; m <= mMax; m += SLOT_STEP_MIN) {
+        if (m >= currentData.event.dayStartMin && m < currentData.event.dayEndMin) {
+          keys.push(`${d}|${m}`);
         }
       }
-      return keys;
-    },
-    [data]
-  );
+    }
+    return keys;
+  }, []);
 
   const applyDragOptimistically = useCallback(
     (endKey: string) => {
       const dr = dragRef.current;
-      if (!dr.active || !dr.startKey || !dr.action || !activeUser || !data) return;
+      const currentUser = activeUserRef.current;
+      const currentData = dataRef.current;
+      if (!dr.active || !dr.startKey || !dr.action || !currentUser || !currentData) return;
 
       const spanKeys = computeDragSpanKeys(dr.startKey, endKey);
       const nextManual = new Set(dr.snapshotManual);
       const nextRules = dr.snapshotRules.map((r) => ({ ...r, exceptions: [...r.exceptions] }));
 
       for (const k of spanKeys) {
-        const { dateStr, minute } = parseCellKey(data.event.mode, k);
+        const { dateStr, minute } = parseCellKey(currentData.event.mode, k);
         if (dr.action === 'paint-manual') {
           nextManual.add(k);
         } else if (dr.action === 'erase-manual') {
@@ -362,7 +473,7 @@ export function EventWorkspace({
           for (const rule of nextRules) {
             if (!rule.enabled) continue;
             if (
-              ruleCoversCell(data.event.mode, rule, dateStr, minute) &&
+              ruleCoversCell(currentData.event.mode, rule, dateStr, minute) &&
               !rule.exceptions.includes(k) &&
               !rule.exceptions.includes(dateStr)
             ) {
@@ -372,12 +483,12 @@ export function EventWorkspace({
         } else if (dr.action === 'remove-exception') {
           for (const rule of nextRules) {
             if (!rule.enabled) continue;
-            if (ruleCoversCell(data.event.mode, rule, dateStr, minute)) {
-              if (data.event.mode === 'timeSlot' && rule.exceptions.includes(dateStr)) {
+            if (ruleCoversCell(currentData.event.mode, rule, dateStr, minute)) {
+              if (currentData.event.mode === 'timeSlot' && rule.exceptions.includes(dateStr)) {
                 const expanded = expandSlotsRange(
                   dateStr,
-                  Math.max(data.event.dayStartMin, rule.startMin),
-                  Math.min(data.event.dayEndMin, rule.endMin),
+                  Math.max(currentData.event.dayStartMin, rule.startMin),
+                  Math.min(currentData.event.dayEndMin, rule.endMin),
                   SLOT_STEP_MIN
                 );
                 rule.exceptions = rule.exceptions.filter((ex) => ex !== dateStr);
@@ -397,12 +508,13 @@ export function EventWorkspace({
       const nextManualArr = [...nextManual];
       dr.latestManual = nextManualArr;
       dr.latestRules = nextRules;
+      mutationSeqRef.current += 1;
       setData((prev) =>
         prev
           ? {
               ...prev,
               participants: prev.participants.map((p) =>
-                p.id === activeUser.id
+                p.id === currentUser.id
                   ? { ...p, manualBusy: nextManualArr, recurringRules: nextRules }
                   : p
               ),
@@ -410,20 +522,22 @@ export function EventWorkspace({
           : prev
       );
     },
-    [activeUser, computeDragSpanKeys, data]
+    [computeDragSpanKeys]
   );
 
   const handleCellDragStart = useCallback(
     (key: string) => {
-      if (!activeUser || !data) return;
-      const { dateStr, minute } = parseCellKey(data.event.mode, key);
-      const isManual = activeUser.manualBusy.includes(key);
+      const currentUser = activeUserRef.current;
+      const currentData = dataRef.current;
+      if (!currentUser || !currentData) return;
+      const { dateStr, minute } = parseCellKey(currentData.event.mode, key);
+      const isManual = currentUser.manualBusy.includes(key);
       let hasActiveRule = false;
       let hasExceptedRule = false;
 
-      for (const rule of activeUser.recurringRules) {
+      for (const rule of currentUser.recurringRules) {
         if (!rule.enabled) continue;
-        if (ruleCoversCell(data.event.mode, rule, dateStr, minute)) {
+        if (ruleCoversCell(currentData.event.mode, rule, dateStr, minute)) {
           if (rule.exceptions.includes(key) || rule.exceptions.includes(dateStr)) {
             hasExceptedRule = true;
           } else {
@@ -443,8 +557,8 @@ export function EventWorkspace({
         action,
         startKey: key,
         lastKey: key,
-        snapshotManual: [...activeUser.manualBusy],
-        snapshotRules: activeUser.recurringRules.map((r) => ({
+        snapshotManual: [...currentUser.manualBusy],
+        snapshotRules: currentUser.recurringRules.map((r) => ({
           ...r,
           exceptions: [...r.exceptions],
         })),
@@ -454,7 +568,7 @@ export function EventWorkspace({
       setIsDragging(true);
       applyDragOptimistically(key);
     },
-    [activeUser, applyDragOptimistically, data]
+    [applyDragOptimistically]
   );
 
   const handleCellDragMove = useCallback(
@@ -486,10 +600,7 @@ export function EventWorkspace({
 
       const currentUser = activeUserRef.current;
       if (currentUser && manualToSave !== null && rulesToSave !== null) {
-        persistParticipantUpdate(currentUser.id, {
-          manualBusy: manualToSave,
-          recurringRules: rulesToSave,
-        });
+        enqueueScheduleUpdate(currentUser.id, manualToSave, rulesToSave);
       }
     };
 
@@ -501,7 +612,7 @@ export function EventWorkspace({
       window.removeEventListener('touchend', finishDrag);
       window.removeEventListener('touchcancel', finishDrag);
     };
-  }, [persistParticipantUpdate, showToast, t]);
+  }, [enqueueScheduleUpdate, showToast, t]);
 
   const handleShareLink = async () => {
     const shareUrl = `${window.location.origin}/e/${eventId}`;
@@ -1165,10 +1276,7 @@ export function EventWorkspace({
               }
             : prev
         );
-        persistParticipantUpdate(activeUser.id, {
-          manualBusy: nextManualBusy,
-          recurringRules: nextRules,
-        });
+        enqueueScheduleUpdate(activeUser.id, nextManualBusy, nextRules);
       }}
       onImportSavedRoutines={handleImportSavedRoutines}
       onSaveToMyRoutines={handleSaveToMyRoutines}

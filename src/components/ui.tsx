@@ -293,21 +293,27 @@ export function Alert({
     <div
       role={kind === 'error' ? 'alert' : 'status'}
       className={cx(
-        'flex items-start gap-3 rounded-xl border px-4 py-3 text-sm',
+        'flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between rounded-xl border px-4 py-3 text-sm',
         container,
         className
       )}
     >
-      <Icon className={cx('mt-0.5 h-4 w-4 shrink-0', icon)} aria-hidden="true" />
-      <div className="min-w-0 flex-1">
-        {title ? <p className="font-semibold">{title}</p> : null}
-        {children ? (
-          <div className={cx(title ? 'mt-0.5' : '', 'text-xs sm:text-sm opacity-90')}>
-            {children}
-          </div>
-        ) : null}
+      <div className="flex items-start gap-3 min-w-0 flex-1">
+        <Icon className={cx('mt-0.5 h-4 w-4 shrink-0', icon)} aria-hidden="true" />
+        <div className="min-w-0 flex-1">
+          {title ? <p className="font-semibold">{title}</p> : null}
+          {children ? (
+            <div className={cx(title ? 'mt-0.5' : '', 'text-xs sm:text-sm opacity-90')}>
+              {children}
+            </div>
+          ) : null}
+        </div>
       </div>
-      {action ? <div className="shrink-0">{action}</div> : null}
+      {action ? (
+        <div className="flex flex-wrap items-center gap-2 pl-7 sm:pl-0 sm:shrink-0">
+          {action}
+        </div>
+      ) : null}
     </div>
   );
 }

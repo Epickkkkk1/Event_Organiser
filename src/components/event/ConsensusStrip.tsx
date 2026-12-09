@@ -126,13 +126,13 @@ export function ConsensusStrip({
         }
       >
         <div className="space-y-0.5">
-          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+          <div className="text-sm font-semibold text-slate-900 dark:text-slate-100 break-words leading-snug">
             {formatDateSpan(c.dateStart, c.dateEnd, lang, true)}
             {timeStr}
             {event.location ? ` · ${event.location}` : ''}
           </div>
           {c.busyNames.length > 0 ? (
-            <div className="text-xs font-medium text-amber-700 dark:text-amber-300">
+            <div className="text-xs font-medium text-amber-700 dark:text-amber-300 break-words">
               {t('conflictsWith', { names: c.busyNames.join(', ') })}
             </div>
           ) : (

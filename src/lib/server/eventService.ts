@@ -418,15 +418,17 @@ async function syncManualBusyToAccount(
 ): Promise<void> {
   const prefix = `${EVSYNC_PREFIX}${eventId}:`;
   const existing = await repo.getUserBusyBlocks(userId);
-  for (const b of existing) {
-    if (b.id.startsWith(prefix)) {
-      await repo.deleteUserBusyBlock(userId, b.id);
-    }
-  }
+  const existingMatching = existing.filter((b) => b.id.startsWith(prefix));
   const nextBlocks = manualBusyToBusyBlocks(mode, manualBusy, eventId, userId);
-  for (const block of nextBlocks) {
-    await repo.insertUserBusyBlock(block);
-  }
+
+  const nextById = new Map(nextBlocks.map((b) => [b.id, b]));
+  const existingIds = new Set(existingMatching.map((b) => b.id));
+
+  const idsToDelete = existingMatching.filter((b) => !nextById.has(b.id)).map((b) => b.id);
+  const rowsToInsert = nextBlocks.filter((b) => !existingIds.has(b.id));
+
+  if (idsToDelete.length === 0 && rowsToInsert.length === 0) return;
+  await repo.syncUserBusyBlocksBatch(userId, idsToDelete, rowsToInsert);
 }
 
 export async function createEvent(
@@ -1514,10 +1516,15 @@ export async function deleteEvent(
   if (discordUserIds.length > 0) {
     const blocks = await repo.getUserBusyBlocksByUserIds(discordUserIds);
     const prefix = `${EVSYNC_PREFIX}${eventId}:`;
+    const deleteByUser = new Map<string, string[]>();
     for (const b of blocks) {
       if (b.id.startsWith(prefix)) {
-        await repo.deleteUserBusyBlock(b.user_id, b.id);
+        if (!deleteByUser.has(b.user_id)) deleteByUser.set(b.user_id, []);
+        deleteByUser.get(b.user_id)!.push(b.id);
       }
+    }
+    for (const [uid, ids] of deleteByUser.entries()) {
+      await repo.syncUserBusyBlocksBatch(uid, ids, []);
     }
   }
 

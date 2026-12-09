@@ -63,6 +63,8 @@ export function CalendarPanel({
   const [inspectedCellKey, setInspectedCellKey] = useState<string | null>(null);
   const [hoverInfo, setHoverInfo] = useState<{ key: string; x: number; y: number } | null>(null);
   const lastTouchKeyRef = useRef<string | null>(null);
+  const lastTouchTimeRef = useRef<number>(0);
+  const inspectTouchStartRef = useRef<{ key: string; x: number; y: number } | null>(null);
 
   useEffect(() => {
     setInspectedCellKey(null);
@@ -80,7 +82,12 @@ export function CalendarPanel({
 
   const handleCellMouseDown = (e: React.MouseEvent, key: string) => {
     if (e.button !== 0) return;
+    if (Date.now() - lastTouchTimeRef.current < 600) return;
     e.preventDefault();
+    if (touchMode === 'inspect') {
+      setInspectedCellKey(key);
+      return;
+    }
     if (!activeUser) {
       onRequireJoin();
       return;
@@ -89,38 +96,57 @@ export function CalendarPanel({
   };
 
   const handleCellMouseEnter = (e: React.MouseEvent, key: string) => {
+    if (Date.now() - lastTouchTimeRef.current < 600) return;
     if (isDragging) {
-      onCellDragMove(key);
+      if (touchMode !== 'inspect') {
+        onCellDragMove(key);
+      }
       return;
     }
     setHoverInfo({ key, x: e.clientX, y: e.clientY });
   };
 
   const handleCellMouseMove = (e: React.MouseEvent, key: string) => {
+    if (Date.now() - lastTouchTimeRef.current < 600) return;
     if (!isDragging) {
       setHoverInfo({ key, x: e.clientX, y: e.clientY });
     }
   };
 
   const handleCellTouchStart = (e: React.TouchEvent, key: string) => {
+    lastTouchTimeRef.current = Date.now();
     if (touchMode === 'inspect') {
-      e.preventDefault();
-      setInspectedCellKey(key);
+      const touch = e.touches[0];
+      inspectTouchStartRef.current = touch
+        ? { key, x: touch.clientX, y: touch.clientY }
+        : { key, x: 0, y: 0 };
       return;
     }
     if (!activeUser) {
-      e.preventDefault();
       onRequireJoin();
       return;
     }
-    e.preventDefault();
     lastTouchKeyRef.current = key;
     onCellDragStart(key);
   };
 
+  const handleCellTouchEnd = (e: React.TouchEvent, key: string) => {
+    lastTouchTimeRef.current = Date.now();
+    if (touchMode !== 'inspect') return;
+    const start = inspectTouchStartRef.current;
+    inspectTouchStartRef.current = null;
+    if (!start || start.key !== key) return;
+    const touch = e.changedTouches[0];
+    if (touch) {
+      const dx = Math.abs(touch.clientX - start.x);
+      const dy = Math.abs(touch.clientY - start.y);
+      if (dx > 12 || dy > 12) return;
+    }
+    setInspectedCellKey(key);
+  };
+
   const handleGridTouchMove = (e: React.TouchEvent) => {
     if (!isDragging || touchMode !== 'paint' || e.touches.length === 0) return;
-    e.preventDefault();
     const touch = e.touches[0];
     const el = document.elementFromPoint(touch.clientX, touch.clientY);
     const cell = el?.closest('[data-cell-key]') as HTMLElement | null;
@@ -246,8 +272,10 @@ export function CalendarPanel({
                 onMouseEnter={(e) => handleCellMouseEnter(e, dateStr)}
                 onMouseMove={(e) => handleCellMouseMove(e, dateStr)}
                 onTouchStart={(e) => handleCellTouchStart(e, dateStr)}
+                onTouchEnd={(e) => handleCellTouchEnd(e, dateStr)}
                 className={cx(
                   'min-h-[54px] sm:min-h-[82px] rounded-lg border border-slate-300 dark:border-[#2c384a] p-1 sm:p-1.5 cursor-pointer transition-colors relative flex flex-col justify-between hover:border-brand-700 dark:hover:border-teal-400',
+                  touchMode === 'paint' && 'touch-none',
                   patternClass
                 )}
                 style={{
@@ -437,8 +465,10 @@ export function CalendarPanel({
                         onMouseEnter={(e) => handleCellMouseEnter(e, key)}
                         onMouseMove={(e) => handleCellMouseMove(e, key)}
                         onTouchStart={(e) => handleCellTouchStart(e, key)}
+                        onTouchEnd={(e) => handleCellTouchEnd(e, key)}
                         className={cx(
                           'h-4 border-l border-t border-l-slate-200 dark:border-l-[#242e3d] relative cursor-crosshair hover:ring-1 hover:ring-inset hover:ring-brand-700/60 dark:hover:ring-teal-400/60',
+                          touchMode === 'paint' && 'touch-none',
                           isHour
                             ? 'border-t-slate-300 dark:border-t-[#2c384a]'
                             : isHalfHour

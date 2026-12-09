@@ -518,6 +518,27 @@ const supabaseRepo: EventRepository = {
     if (error) throw new Error(`Supabase deleteUserBusyBlock failed: ${error.message}`);
   },
 
+  async syncUserBusyBlocksBatch(userId, deleteIds, insertRows) {
+    if (deleteIds.length === 0 && insertRows.length === 0) return;
+    const sb = getAdminClient();
+    if (deleteIds.length > 0) {
+      const { error: delErr } = await sb
+        .from('user_busy_blocks')
+        .delete()
+        .eq('user_id', userId)
+        .in('id', deleteIds);
+      if (delErr) {
+        throw new Error(`Supabase batch delete user_busy_blocks failed: ${delErr.message}`);
+      }
+    }
+    if (insertRows.length > 0) {
+      const { error: insErr } = await sb.from('user_busy_blocks').insert(insertRows);
+      if (insErr) {
+        throw new Error(`Supabase batch insert user_busy_blocks failed: ${insErr.message}`);
+      }
+    }
+  },
+
   async listUsersSharingGuilds(userId, guildIds) {
     const sb = getAdminClient();
     const { data, error } = await sb
