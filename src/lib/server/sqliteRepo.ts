@@ -273,8 +273,8 @@ const sqliteRepo: EventRepository = {
         const insertRule = db.prepare(
           `INSERT INTO recurring_rules (
             id, participant_id, label, days_json, start_min, end_min,
-            is_public_label, enabled, exceptions_json, created_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+            is_public_label, enabled, exceptions_json, start_date, end_date, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         );
         for (const r of newRules) {
           insertRule.run(
@@ -287,6 +287,8 @@ const sqliteRepo: EventRepository = {
             r.is_public_label,
             r.enabled,
             r.exceptions_json,
+            r.start_date ?? null,
+            r.end_date ?? null,
             r.created_at
           );
         }
@@ -412,8 +414,8 @@ const sqliteRepo: EventRepository = {
       db.prepare('DELETE FROM user_routines WHERE user_id = ?').run(userId);
       const insertRoutine = db.prepare(
         `INSERT INTO user_routines (
-          id, user_id, label, days_json, start_min, end_min, is_public_label, enabled, exceptions_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+          id, user_id, label, days_json, start_min, end_min, is_public_label, enabled, exceptions_json, start_date, end_date, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       );
       for (const r of routines) {
         insertRoutine.run(
@@ -426,6 +428,8 @@ const sqliteRepo: EventRepository = {
           r.is_public_label,
           r.enabled,
           r.exceptions_json ?? '[]',
+          r.start_date ?? null,
+          r.end_date ?? null,
           r.created_at
         );
       }
@@ -643,8 +647,20 @@ const sqliteRepo: EventRepository = {
       const updateRuleStmt = db.prepare(
         'UPDATE recurring_rules SET exceptions_json = ? WHERE id = ?'
       );
+      const updateRuleWithPeriodStmt = db.prepare(
+        'UPDATE recurring_rules SET exceptions_json = ?, start_date = ?, end_date = ? WHERE id = ?'
+      );
       for (const u of updates) {
-        updateRuleStmt.run(u.exceptionsJson, u.ruleId);
+        if (u.startDate !== undefined || u.endDate !== undefined) {
+          updateRuleWithPeriodStmt.run(
+            u.exceptionsJson,
+            u.startDate ?? null,
+            u.endDate ?? null,
+            u.ruleId
+          );
+        } else {
+          updateRuleStmt.run(u.exceptionsJson, u.ruleId);
+        }
       }
       const updateEventStmt = db.prepare('UPDATE events SET updated_at = ? WHERE id = ?');
       for (const eventId of uniqueEventIds) {

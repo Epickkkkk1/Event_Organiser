@@ -17,6 +17,7 @@ import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
 import { Alert, Badge, Button, Card, Panel, Skeleton, cx } from '@/components/ui';
 import { PRESET_COLORS } from '@/lib/colors';
+import { isDateWithinRoutinePeriod } from '@/lib/consensus';
 import {
   addDays,
   formatDateWithDay,
@@ -145,7 +146,7 @@ export function PersonalCalendar({ refreshKey = 0, onScheduleChanged }: Personal
       const activeRoutines: UserRoutineDTO[] = [];
       const excludedRoutines: UserRoutineDTO[] = [];
       for (const r of routines) {
-        if (!r.enabled || !r.days.includes(wd)) continue;
+        if (!r.enabled || !r.days.includes(wd) || !isDateWithinRoutinePeriod(r, dateStr)) continue;
         if ((r.exceptions || []).includes(dateStr)) excludedRoutines.push(r);
         else activeRoutines.push(r);
       }
@@ -209,6 +210,8 @@ export function PersonalCalendar({ refreshKey = 0, onScheduleChanged }: Personal
             isPublicLabel: r.isPublicLabel,
             enabled: r.enabled,
             exceptions: r.exceptions || [],
+            startDate: r.startDate ?? null,
+            endDate: r.endDate ?? null,
           })),
         }),
       });

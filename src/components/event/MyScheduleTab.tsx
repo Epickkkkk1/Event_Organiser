@@ -7,7 +7,7 @@ import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { DatePicker } from '@/components/DatePicker';
 import { Alert, Button, cx } from '@/components/ui';
 import { summarizeManualRanges, summarizeRuleExceptions } from '@/lib/consensus';
-import { SLOT_STEP_MIN, expandSlotsRange, formatMinutes, getDateRangeArray, getDayNames } from '@/lib/dates';
+import { SLOT_STEP_MIN, expandSlotsRange, formatDateSpan, formatMinutes, getDateRangeArray, getDayNames } from '@/lib/dates';
 import type { EventDTO, ParticipantDTO, RecurringRule } from '@/lib/types';
 
 interface MyScheduleTabProps {
@@ -55,6 +55,8 @@ export function MyScheduleTab({
   const [ruleEndMin, setRuleEndMin] = useState(
     Math.min(event.dayEndMin, Math.max(event.dayStartMin + SLOT_STEP_MIN, 1080))
   );
+  const [ruleStartDate, setRuleStartDate] = useState('');
+  const [ruleEndDate, setRuleEndDate] = useState('');
   const [rulePrivate, setRulePrivate] = useState(true);
 
   useEffect(() => {
@@ -138,6 +140,10 @@ export function MyScheduleTab({
       onToast(t('toastEndAfterStart'), 'warning');
       return;
     }
+    if (ruleStartDate && ruleEndDate && ruleEndDate < ruleStartDate) {
+      onToast(t('toastRoutineDateRangeInvalid'), 'warning');
+      return;
+    }
 
     const newRule: RecurringRule = {
       id: `r-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -148,10 +154,14 @@ export function MyScheduleTab({
       isPublicLabel: !rulePrivate,
       enabled: true,
       exceptions: [],
+      startDate: ruleStartDate || null,
+      endDate: ruleEndDate || null,
     };
     onUpdateSchedule(activeUser.manualBusy, [...activeUser.recurringRules, newRule]);
     void onSaveToMyRoutines([newRule], { silent: true });
     setRuleLabel('');
+    setRuleStartDate('');
+    setRuleEndDate('');
     onToast(t('toastAddedRule'), 'success');
   };
 
@@ -353,6 +363,18 @@ export function MyScheduleTab({
               const daysText = r.days.map((d) => dayNames[d]).join(', ');
               const timeText =
                 event.mode === 'timeSlot' ? ` · ${formatMinutes(r.startMin)}–${formatMinutes(r.endMin)}` : '';
+              const periodText =
+                r.startDate && r.endDate
+                  ? formatDateSpan(r.startDate, r.endDate, lang, true)
+                  : r.startDate
+                  ? t('routinePeriodFrom', {
+                      date: formatDateSpan(r.startDate, r.startDate, lang, true),
+                    })
+                  : r.endDate
+                  ? t('routinePeriodUntil', {
+                      date: formatDateSpan(r.endDate, r.endDate, lang, true),
+                    })
+                  : '';
 
               return (
                 <div
@@ -375,6 +397,11 @@ export function MyScheduleTab({
                           {daysText}
                           {timeText}
                         </div>
+                        {periodText ? (
+                          <div className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                            {periodText}
+                          </div>
+                        ) : null}
                       </div>
                     </div>
 
@@ -488,6 +515,50 @@ export function MyScheduleTab({
               </select>
             </div>
           )}
+
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] font-medium text-slate-600 dark:text-slate-400">
+              <span>{t('routinePeriodLabel')}</span>
+              {ruleStartDate || ruleEndDate ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRuleStartDate('');
+                    setRuleEndDate('');
+                  }}
+                  className="text-brand-700 hover:underline dark:text-teal-400 cursor-pointer"
+                >
+                  {t('clearDateBtn')}
+                </button>
+              ) : null}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              <DatePicker
+                value={ruleStartDate}
+                onChange={(val) => {
+                  setRuleStartDate(val);
+                  if (val && ruleEndDate && ruleEndDate < val) {
+                    setRuleEndDate(val);
+                  }
+                }}
+                lang={lang}
+                compact
+                clearable
+                placeholder={t('routineStartDateLabel')}
+                ariaLabel={t('routineStartDateLabel')}
+              />
+              <DatePicker
+                value={ruleEndDate}
+                min={ruleStartDate || undefined}
+                onChange={setRuleEndDate}
+                lang={lang}
+                compact
+                clearable
+                placeholder={t('routineEndDateLabel')}
+                ariaLabel={t('routineEndDateLabel')}
+              />
+            </div>
+          </div>
 
           <label className="flex items-center gap-2 text-xs text-slate-600 dark:text-slate-400 cursor-pointer">
             <input

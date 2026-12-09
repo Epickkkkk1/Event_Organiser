@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS user_routines (
   is_public_label INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   exceptions_json TEXT NOT NULL DEFAULT '[]',
+  start_date TEXT,
+  end_date TEXT,
   created_at INTEGER NOT NULL
 );
 
@@ -105,6 +107,8 @@ CREATE TABLE IF NOT EXISTS recurring_rules (
   is_public_label INTEGER NOT NULL DEFAULT 0,
   enabled INTEGER NOT NULL DEFAULT 1,
   exceptions_json TEXT NOT NULL DEFAULT '[]',
+  start_date TEXT,
+  end_date TEXT,
   created_at INTEGER NOT NULL
 );
 
@@ -113,7 +117,7 @@ CREATE INDEX IF NOT EXISTS idx_rules_participant ON recurring_rules(participant_
 
 function ensureColumns(
   db: DatabaseSync,
-  table: 'users' | 'user_routines' | 'events' | 'participants',
+  table: 'users' | 'user_routines' | 'events' | 'participants' | 'recurring_rules',
   columns: Array<{ name: string; definition: string }>
 ): void {
   const existing = new Set(
@@ -156,6 +160,13 @@ export function getDb(): DatabaseSync {
   ]);
   ensureColumns(db, 'user_routines', [
     { name: 'exceptions_json', definition: "TEXT NOT NULL DEFAULT '[]'" },
+    { name: 'start_date', definition: 'TEXT' },
+    { name: 'end_date', definition: 'TEXT' },
+  ]);
+  ensureColumns(db, 'recurring_rules', [
+    { name: 'exceptions_json', definition: "TEXT NOT NULL DEFAULT '[]'" },
+    { name: 'start_date', definition: 'TEXT' },
+    { name: 'end_date', definition: 'TEXT' },
   ]);
   ensureColumns(db, 'events', [
     { name: 'host_user_id', definition: 'TEXT' },

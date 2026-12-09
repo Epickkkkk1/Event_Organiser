@@ -14,6 +14,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { UserAvatar } from '@/components/UserAvatar';
 import { Alert, Badge, Button, Card, Panel, Skeleton, cx } from '@/components/ui';
+import { isDateWithinRoutinePeriod } from '@/lib/consensus';
 import {
   addDays,
   formatDateWithDay,
@@ -98,7 +99,7 @@ function getMemberDayBusyReasons(
   }
 
   for (const r of member.routines) {
-    if (!r.enabled || !r.days.includes(wd)) continue;
+    if (!r.enabled || !r.days.includes(wd) || !isDateWithinRoutinePeriod(r, dateStr)) continue;
     if (r.exceptions?.includes(dateStr)) continue;
     const timeText = `${formatMinutes(r.startMin)}–${formatMinutes(r.endMin)}`;
     const title = r.label ? `${r.label} (${timeText})` : `${recurringFallback} (${timeText})`;
@@ -324,7 +325,7 @@ export function CommunityCalendar({ refreshKey = 0 }: { refreshKey?: number }) {
                 }
               }
               const nextRoutines = m.routines.map((r) =>
-                r.enabled && r.days.includes(wd)
+                r.enabled && r.days.includes(wd) && isDateWithinRoutinePeriod(r, activeDate)
                   ? {
                       ...r,
                       exceptions: r.exceptions.includes(activeDate)

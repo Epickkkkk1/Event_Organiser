@@ -21,9 +21,32 @@ interface RoutineInput {
   isPublicLabel?: unknown;
   enabled?: unknown;
   exceptions?: unknown;
+  startDate?: unknown;
+  endDate?: unknown;
 }
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+function parseOptionalIsoDate(val: unknown): string | null {
+  if (val === undefined || val === null) return null;
+  if (typeof val !== 'string') {
+    throw new ServiceError(
+      400,
+      'INVALID_ROUTINE_DATE_RANGE',
+      'Routine startDate and endDate must be valid YYYY-MM-DD dates'
+    );
+  }
+  const trimmed = val.trim();
+  if (!trimmed) return null;
+  if (!ISO_DATE_RE.test(trimmed)) {
+    throw new ServiceError(
+      400,
+      'INVALID_ROUTINE_DATE_RANGE',
+      'Routine startDate and endDate must be valid YYYY-MM-DD dates'
+    );
+  }
+  return trimmed;
+}
 
 export async function GET(req: Request) {
   try {
@@ -92,6 +115,16 @@ export async function PUT(req: Request) {
           ].sort()
         : [];
 
+      const startDate = parseOptionalIsoDate(item.startDate);
+      const endDate = parseOptionalIsoDate(item.endDate);
+      if (startDate && endDate && endDate < startDate) {
+        throw new ServiceError(
+          400,
+          'INVALID_ROUTINE_DATE_RANGE',
+          'Routine endDate must be on or after startDate'
+        );
+      }
+
       return {
         id,
         user_id: session.userId,
@@ -102,6 +135,8 @@ export async function PUT(req: Request) {
         is_public_label: item.isPublicLabel ? 1 : 0,
         enabled: item.enabled !== false ? 1 : 0,
         exceptions_json: JSON.stringify(exceptions),
+        start_date: startDate,
+        end_date: endDate,
         created_at: now + idx,
       };
     });
