@@ -33,20 +33,6 @@ export interface UserBusyBlockDTO {
   eventId?: string;
 }
 
-export interface UserBusyBlockDTO {
-  id: string;
-  userId: string;
-  dateStart: string;
-  dateEnd: string;
-  startMin: number | null;
-  endMin: number | null;
-  label: string;
-  isPublicLabel: boolean;
-  createdAt: number;
-  source?: 'manual' | 'confirmedEvent';
-  eventId?: string;
-}
-
 export interface ParticipantDTO {
   id: string;
   eventId: string;
