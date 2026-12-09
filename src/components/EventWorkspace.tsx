@@ -1,42 +1,45 @@
 'use client';
 
+import { ArrowLeft } from 'lucide-react';
+import Link from 'next/link';
+import { useRouter } from 'next/navigation';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { useAuth } from '@/components/AuthProvider';
+import { SignInGate } from '@/components/SignInGate';
+import { Alert, Button, Card, Skeleton, cx } from '@/components/ui';
 import { CalendarPanel } from './event/CalendarPanel';
 import { ConfirmSliceModal } from './event/ConfirmSliceModal';
 import { ConsensusStrip } from './event/ConsensusStrip';
+import { DiscordEventModal } from './event/DiscordEventModal';
 import { EditEventModal } from './event/EditEventModal';
 import { JoinModal } from './event/JoinModal';
 import { MyScheduleTab } from './event/MyScheduleTab';
 import { ParticipantsTab } from './event/ParticipantsTab';
 import { TopBar } from './event/TopBar';
 import { computeConsensus, ruleCoversCell } from '@/lib/consensus';
-import { getDateRangeArray, parseCellKey } from '@/lib/dates';
-import { createTranslator } from '@/lib/i18n';
+import { SLOT_STEP_MIN, expandSlotsRange, getDateRangeArray, parseCellKey } from '@/lib/dates';
 import { getBrowserSupabaseClient } from '@/lib/supabaseClient';
-import {
-  loadEventCreds,
-  loadSavedRoutines,
-  loadStoredProfile,
-  recordRecentEvent,
-  saveEventCreds,
-  saveRoutines,
-  saveStoredProfile,
-} from '@/lib/localProfile';
 import type {
   ConsensusMatch,
   DurationMode,
   EventResponseDTO,
-  Lang,
   ParticipantDTO,
   RecurringRule,
-  SavedRoutine,
-  ThemeMode,
+  UserRoutineDTO,
   ViewMode,
 } from '@/lib/types';
 
+export type WorkspaceErrorCode =
+  | 'UNAUTHENTICATED'
+  | 'GUILD_RESTRICTED'
+  | 'NOT_FOUND'
+  | null;
+
 interface EventWorkspaceProps {
   eventId: string;
-  initialData: EventResponseDTO;
+  initialData: EventResponseDTO | null;
+  initialErrorCode?: WorkspaceErrorCode;
 }
 
 interface ToastItem {
@@ -45,32 +48,46 @@ interface ToastItem {
   tone: 'info' | 'success' | 'warning';
 }
 
-export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
-  const [data, setData] = useState<EventResponseDTO>(initialData);
-  const [lang, setLang] = useState<Lang>('en');
-  const [theme, setTheme] = useState<ThemeMode>('dark');
+export function EventWorkspace({
+  eventId,
+  initialData,
+  initialErrorCode = null,
+}: EventWorkspaceProps) {
+  const router = useRouter();
+  const { lang, t } = useAppPreferences();
+  const { user, loading: authLoading } = useAuth();
+
+  const [data, setData] = useState<EventResponseDTO | null>(initialData);
+  const dataRef = useRef<EventResponseDTO | null>(initialData);
+  dataRef.current = data;
+  const [errorCode, setErrorCode] = useState<WorkspaceErrorCode>(initialErrorCode);
+  const [fetchingEvent, setFetchingEvent] = useState(false);
+
   const [rightTab, setRightTab] = useState<'participants' | 'mySchedule'>('participants');
   const [mobileTab, setMobileTab] = useState<'calendar' | 'participants' | 'mySchedule'>('calendar');
 
   const [viewMode, setViewMode] = useState<ViewMode>(
-    initialData.event.viewModeOverride || (initialData.participants.length > 8 ? 'heatmap' : 'bars')
+    initialData?.event.viewModeOverride ||
+      (initialData && initialData.participants.length > 8 ? 'heatmap' : 'bars')
   );
-  const autoSwitchedRef = useRef(initialData.participants.length > 8);
+  const autoSwitchedRef = useRef((initialData?.participants.length ?? 0) > 8);
+  const initializedViewRef = useRef(Boolean(initialData));
+  const autoOpenedJoinRef = useRef(false);
+  const autoOpenedScheduleRef = useRef(false);
+  const prevUserIdRef = useRef<string | null>(null);
 
   const [hoverSpotlightId, setHoverSpotlightId] = useState<string | null>(null);
   const [pinnedSpotlightId, setPinnedSpotlightId] = useState<string | null>(null);
   const [previewMatchId, setPreviewMatchId] = useState<string | null>(null);
   const [localRequiredOverrides, setLocalRequiredOverrides] = useState<Record<string, boolean>>({});
-  const [savedRoutines, setSavedRoutines] = useState<SavedRoutine[]>([]);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
 
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
+  const [showDiscordEventModal, setShowDiscordEventModal] = useState(false);
+  const [syncingDiscord, setSyncingDiscord] = useState(false);
+  const [leavingEvent, setLeavingEvent] = useState(false);
   const [confirmSliceCandidate, setConfirmSliceCandidate] = useState<ConsensusMatch | null>(null);
-
-  const [creds, setCreds] = useState<{ hostToken?: string; participantToken?: string; participantId?: string }>({});
-  const credsRef = useRef(creds);
-  credsRef.current = creds;
 
   const [isDragging, setIsDragging] = useState(false);
   const dragRef = useRef<{
@@ -80,6 +97,8 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     lastKey: string | null;
     snapshotManual: string[];
     snapshotRules: RecurringRule[];
+    latestManual: string[] | null;
+    latestRules: RecurringRule[] | null;
   }>({
     active: false,
     action: null,
@@ -87,9 +106,20 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     lastKey: null,
     snapshotManual: [],
     snapshotRules: [],
+    latestManual: null,
+    latestRules: null,
   });
 
-  const t = useMemo(() => createTranslator(lang), [lang]);
+  const mutationSeqRef = useRef(0);
+  const inFlightMutationsRef = useRef(0);
+  const queuedSchedulePatchRef = useRef<{
+    pid: string;
+    manualBusy: string[];
+    recurringRules: RecurringRule[];
+  } | null>(null);
+  const flushingScheduleRef = useRef(false);
+  const needsRefetchAfterMutationRef = useRef(false);
+  const fetchEventRef = useRef<() => Promise<void>>(async () => {});
 
   const showToast = useCallback((msg: string, tone: 'info' | 'success' | 'warning' = 'info') => {
     const id = Date.now() + Math.random();
@@ -99,94 +129,109 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     }, 2800);
   }, []);
 
-  const fetchEvent = useCallback(
-    async (overrideCreds?: { hostToken?: string; participantToken?: string }) => {
-      if (dragRef.current.active) return;
-      const activeCreds = overrideCreds || credsRef.current;
-      const headers: Record<string, string> = {};
-      if (activeCreds.hostToken) headers['x-host-token'] = activeCreds.hostToken;
-      if (activeCreds.participantToken) headers['x-participant-token'] = activeCreds.participantToken;
-
-      try {
-        const res = await fetch(`/api/events/${eventId}`, { headers, cache: 'no-store' });
-        if (!res.ok) return;
-        const fresh = (await res.json()) as EventResponseDTO;
-        setData(fresh);
-
-        if (fresh.participants.length > 8 && !autoSwitchedRef.current) {
-          autoSwitchedRef.current = true;
-          setViewMode('heatmap');
-          showToast(t('toastAutoHeatmap'), 'warning');
-        } else if (fresh.participants.length <= 8 && autoSwitchedRef.current) {
-          autoSwitchedRef.current = false;
-        }
-      } catch {
-        // Ignore transient network errors during background poll
+  const fetchEvent = useCallback(async () => {
+    if (
+      dragRef.current.active ||
+      inFlightMutationsRef.current > 0 ||
+      queuedSchedulePatchRef.current !== null
+    ) {
+      needsRefetchAfterMutationRef.current = true;
+      return;
+    }
+    const seqAtStart = mutationSeqRef.current;
+    if (dataRef.current === null) {
+      setFetchingEvent(true);
+    }
+    try {
+      const res = await fetch(`/api/events/${eventId}`, {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (res.status === 401) {
+        setErrorCode('UNAUTHENTICATED');
+        setData(null);
+        return;
       }
-    },
-    [eventId, showToast, t]
-  );
+      if (res.status === 403) {
+        setErrorCode('GUILD_RESTRICTED');
+        setData(null);
+        return;
+      }
+      if (res.status === 404) {
+        setErrorCode('NOT_FOUND');
+        setData(null);
+        return;
+      }
+      if (!res.ok) return;
 
-  // Initialize profile, credentials, ?host= token capture, and initial personalized fetch
+      const fresh = (await res.json()) as EventResponseDTO;
+      if (
+        dragRef.current.active ||
+        inFlightMutationsRef.current > 0 ||
+        queuedSchedulePatchRef.current !== null ||
+        seqAtStart !== mutationSeqRef.current
+      ) {
+        needsRefetchAfterMutationRef.current = true;
+        return;
+      }
+      setData(fresh);
+      setErrorCode(null);
+
+      if (!initializedViewRef.current) {
+        initializedViewRef.current = true;
+        const shouldHeatmap = fresh.participants.length > 8;
+        autoSwitchedRef.current = shouldHeatmap;
+        setViewMode(fresh.event.viewModeOverride || (shouldHeatmap ? 'heatmap' : 'bars'));
+      } else if (fresh.participants.length > 8 && !autoSwitchedRef.current) {
+        autoSwitchedRef.current = true;
+        setViewMode('heatmap');
+        showToast(t('toastAutoHeatmap'), 'warning');
+      } else if (fresh.participants.length <= 8 && autoSwitchedRef.current) {
+        autoSwitchedRef.current = false;
+      }
+    } catch {
+      // Ignore transient network errors during background poll
+    } finally {
+      setFetchingEvent(false);
+    }
+  }, [eventId, showToast, t]);
+
+  fetchEventRef.current = fetchEvent;
+
+  // Refetch event whenever auth resolves or user changes (including auto-refetch after SignInGate)
   useEffect(() => {
-    const profile = loadStoredProfile();
-    if (profile.lang === 'zh' || profile.lang === 'en') {
-      setLang(profile.lang);
-      document.documentElement.lang = profile.lang === 'zh' ? 'zh-Hant' : 'en';
-    }
-    if (profile.theme === 'light' || profile.theme === 'dark') {
-      setTheme(profile.theme);
-      document.documentElement.classList.toggle('light', profile.theme === 'light');
-    }
-    setSavedRoutines(loadSavedRoutines());
+    if (authLoading) return;
+    const currentUserId = user?.id ?? null;
 
-    let loadedCreds = loadEventCreds(eventId);
-    const params = new URLSearchParams(window.location.search);
-    const urlHostToken = params.get('host');
-    if (urlHostToken) {
-      loadedCreds = saveEventCreds(eventId, { hostToken: urlHostToken });
-      params.delete('host');
-      const cleanQuery = params.toString();
-      const nextUrl = cleanQuery ? `${window.location.pathname}?${cleanQuery}` : window.location.pathname;
-      window.history.replaceState({}, '', nextUrl);
+    if (!currentUserId) {
+      prevUserIdRef.current = null;
+      if (initialErrorCode === 'UNAUTHENTICATED') {
+        setErrorCode('UNAUTHENTICATED');
+        setData(null);
+      }
+      return;
     }
 
-    setCreds(loadedCreds);
-    credsRef.current = loadedCreds;
+    const userChanged = prevUserIdRef.current !== currentUserId;
+    prevUserIdRef.current = currentUserId;
 
-    recordRecentEvent({
-      id: eventId,
-      title: initialData.event.title,
-      mode: initialData.event.mode,
-      searchStart: initialData.event.searchStart,
-      searchEnd: initialData.event.searchEnd,
-      status: initialData.event.status,
-      visitedAt: Date.now(),
-    });
+    if (userChanged || !data || errorCode === 'UNAUTHENTICATED') {
+      fetchEvent();
+    }
+  }, [authLoading, user?.id, data, errorCode, initialErrorCode, fetchEvent]);
 
-    if (loadedCreds.hostToken || loadedCreds.participantToken) {
-      fetchEvent(loadedCreds);
-    } else {
-      // First-time visitor with no credentials on this browser -> show lightweight Join modal
+  // Prompt authenticated first-time visitors who haven't joined this event yet
+  useEffect(() => {
+    if (!authLoading && user && data && !data.viewer.participantId && !autoOpenedJoinRef.current) {
+      autoOpenedJoinRef.current = true;
       setShowJoinModal(true);
     }
-  }, [eventId]);
-
-  // Keep Recent Events synced when title/dates/status change
-  useEffect(() => {
-    recordRecentEvent({
-      id: data.event.id,
-      title: data.event.title,
-      mode: data.event.mode,
-      searchStart: data.event.searchStart,
-      searchEnd: data.event.searchEnd,
-      status: data.event.status,
-      visitedAt: Date.now(),
-    });
-  }, [data.event.id, data.event.title, data.event.mode, data.event.searchStart, data.event.searchEnd, data.event.status]);
+  }, [authLoading, user, data]);
 
   // Subscribe to live updates (Supabase Realtime when configured, else local SSE)
   useEffect(() => {
+    if (!data) return;
+
     const supabase = getBrowserSupabaseClient();
     if (supabase) {
       const channel = supabase
@@ -217,15 +262,25 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     return () => {
       es.close();
     };
-  }, [eventId, fetchEvent]);
+  }, [Boolean(data), eventId, fetchEvent]);
 
   const activeUser = useMemo(() => {
-    if (!data.viewer.participantId) return null;
+    if (!data || !data.viewer.participantId) return null;
     return data.participants.find((p) => p.id === data.viewer.participantId) || null;
-  }, [data.participants, data.viewer.participantId]);
+  }, [data]);
+  const activeUserRef = useRef<ParticipantDTO | null>(activeUser);
+  activeUserRef.current = activeUser;
+
+  useEffect(() => {
+    if (activeUser?.status === 'pending' && !autoOpenedScheduleRef.current) {
+      autoOpenedScheduleRef.current = true;
+      setRightTab('mySchedule');
+    }
+  }, [activeUser?.id, activeUser?.status]);
 
   const effectiveRequiredIds = useMemo(() => {
     const set = new Set<string>();
+    if (!data) return set;
     for (const p of data.participants) {
       if (p.status !== 'responded') continue;
       if (data.viewer.isHost) {
@@ -237,24 +292,81 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
       }
     }
     return set;
-  }, [data.participants, data.viewer.isHost, localRequiredOverrides]);
+  }, [data, localRequiredOverrides]);
 
-  const consensus = useMemo(
-    () => computeConsensus(data.event, data.participants, effectiveRequiredIds, lang, t),
-    [data.event, data.participants, effectiveRequiredIds, lang, t]
-  );
+  const consensus = useMemo(() => {
+    if (!data) {
+      return { matches: [], respondedCount: 0, pendingCount: 0, requiredCount: 0 };
+    }
+    return computeConsensus(data.event, data.participants, effectiveRequiredIds, lang, t);
+  }, [data, effectiveRequiredIds, lang, t]);
 
   const previewMatch = useMemo(() => {
-    if (data.event.status !== 'polling' || !previewMatchId) return null;
+    if (!data || data.event.status !== 'polling' || !previewMatchId) return null;
     return consensus.matches.find((m) => m.id === previewMatchId) || null;
-  }, [data.event.status, previewMatchId, consensus.matches]);
+  }, [data, previewMatchId, consensus.matches]);
 
-  const authHeaders = useCallback((): Record<string, string> => {
-    const h: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (credsRef.current.hostToken) h['x-host-token'] = credsRef.current.hostToken;
-    if (credsRef.current.participantToken) h['x-participant-token'] = credsRef.current.participantToken;
-    return h;
-  }, []);
+  const flushScheduleQueue = useCallback(async () => {
+    if (flushingScheduleRef.current) return;
+    flushingScheduleRef.current = true;
+    try {
+      while (queuedSchedulePatchRef.current) {
+        const job = queuedSchedulePatchRef.current;
+        queuedSchedulePatchRef.current = null;
+        const mySeq = mutationSeqRef.current;
+        inFlightMutationsRef.current += 1;
+        try {
+          const res = await fetch(`/api/events/${eventId}/participants/${job.pid}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({
+              manualBusy: job.manualBusy,
+              recurringRules: job.recurringRules,
+            }),
+          });
+          if (!res.ok) {
+            if (!queuedSchedulePatchRef.current && mySeq === mutationSeqRef.current) {
+              showToast(t('toastActionFailed'), 'warning');
+              needsRefetchAfterMutationRef.current = true;
+            }
+          } else {
+            const updated = (await res.json()) as EventResponseDTO;
+            if (!queuedSchedulePatchRef.current && mySeq === mutationSeqRef.current && !dragRef.current.active) {
+              setData(updated);
+            }
+          }
+        } catch {
+          if (!queuedSchedulePatchRef.current && mySeq === mutationSeqRef.current) {
+            showToast(t('toastActionFailed'), 'warning');
+            needsRefetchAfterMutationRef.current = true;
+          }
+        } finally {
+          inFlightMutationsRef.current -= 1;
+        }
+      }
+    } finally {
+      flushingScheduleRef.current = false;
+      if (
+        needsRefetchAfterMutationRef.current &&
+        !dragRef.current.active &&
+        inFlightMutationsRef.current === 0 &&
+        queuedSchedulePatchRef.current === null
+      ) {
+        needsRefetchAfterMutationRef.current = false;
+        void fetchEventRef.current();
+      }
+    }
+  }, [eventId, showToast, t]);
+
+  const enqueueScheduleUpdate = useCallback(
+    (pid: string, manualBusy: string[], recurringRules: RecurringRule[]) => {
+      mutationSeqRef.current += 1;
+      queuedSchedulePatchRef.current = { pid, manualBusy, recurringRules };
+      void flushScheduleQueue();
+    },
+    [flushScheduleQueue]
+  );
 
   const persistParticipantUpdate = useCallback(
     async (
@@ -268,68 +380,91 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         recurringRules?: RecurringRule[];
       }
     ) => {
+      const mySeq = ++mutationSeqRef.current;
+      inFlightMutationsRef.current += 1;
       try {
         const res = await fetch(`/api/events/${eventId}/participants/${pid}`, {
           method: 'PATCH',
-          headers: authHeaders(),
+          headers: { 'Content-Type': 'application/json' },
+          credentials: 'include',
           body: JSON.stringify(patch),
         });
         if (!res.ok) {
           showToast(t('toastActionFailed'), 'warning');
-          fetchEvent();
+          needsRefetchAfterMutationRef.current = true;
           return false;
         }
         const updated = (await res.json()) as EventResponseDTO;
-        setData(updated);
+        if (
+          mySeq === mutationSeqRef.current &&
+          queuedSchedulePatchRef.current === null &&
+          !dragRef.current.active
+        ) {
+          setData(updated);
+        }
         return true;
       } catch {
         showToast(t('toastActionFailed'), 'warning');
-        fetchEvent();
+        needsRefetchAfterMutationRef.current = true;
         return false;
+      } finally {
+        inFlightMutationsRef.current -= 1;
+        if (
+          needsRefetchAfterMutationRef.current &&
+          !dragRef.current.active &&
+          inFlightMutationsRef.current === 0 &&
+          queuedSchedulePatchRef.current === null
+        ) {
+          needsRefetchAfterMutationRef.current = false;
+          void fetchEventRef.current();
+        }
       }
     },
-    [authHeaders, eventId, fetchEvent, showToast, t]
+    [eventId, showToast, t]
   );
 
   // Drag Painting Helpers
-  const computeDragSpanKeys = useCallback(
-    (startKey: string, endKey: string): string[] => {
-      if (data.event.mode === 'dateOnly') {
-        const a = startKey <= endKey ? startKey : endKey;
-        const b = startKey <= endKey ? endKey : startKey;
-        return getDateRangeArray(a, b).filter((d) => d >= data.event.searchStart && d <= data.event.searchEnd);
-      }
-      const s = parseCellKey('timeSlot', startKey);
-      const e = parseCellKey('timeSlot', endKey);
-      const dMin = s.dateStr <= e.dateStr ? s.dateStr : e.dateStr;
-      const dMax = s.dateStr <= e.dateStr ? e.dateStr : s.dateStr;
-      const mMin = Math.min(s.minute ?? 0, e.minute ?? 0);
-      const mMax = Math.max(s.minute ?? 0, e.minute ?? 0);
-      const keys: string[] = [];
-      for (const d of getDateRangeArray(dMin, dMax)) {
-        if (d < data.event.searchStart || d > data.event.searchEnd) continue;
-        for (let m = mMin; m <= mMax; m += 30) {
-          if (m >= data.event.dayStartMin && m < data.event.dayEndMin) {
-            keys.push(`${d}|${m}`);
-          }
+  const computeDragSpanKeys = useCallback((startKey: string, endKey: string): string[] => {
+    const currentData = dataRef.current;
+    if (!currentData) return [];
+    if (currentData.event.mode === 'dateOnly') {
+      const a = startKey <= endKey ? startKey : endKey;
+      const b = startKey <= endKey ? endKey : startKey;
+      return getDateRangeArray(a, b).filter(
+        (d) => d >= currentData.event.searchStart && d <= currentData.event.searchEnd
+      );
+    }
+    const s = parseCellKey('timeSlot', startKey);
+    const e = parseCellKey('timeSlot', endKey);
+    const dMin = s.dateStr <= e.dateStr ? s.dateStr : e.dateStr;
+    const dMax = s.dateStr <= e.dateStr ? e.dateStr : s.dateStr;
+    const mMin = Math.min(s.minute ?? 0, e.minute ?? 0);
+    const mMax = Math.max(s.minute ?? 0, e.minute ?? 0);
+    const keys: string[] = [];
+    for (const d of getDateRangeArray(dMin, dMax)) {
+      if (d < currentData.event.searchStart || d > currentData.event.searchEnd) continue;
+      for (let m = mMin; m <= mMax; m += SLOT_STEP_MIN) {
+        if (m >= currentData.event.dayStartMin && m < currentData.event.dayEndMin) {
+          keys.push(`${d}|${m}`);
         }
       }
-      return keys;
-    },
-    [data.event]
-  );
+    }
+    return keys;
+  }, []);
 
   const applyDragOptimistically = useCallback(
     (endKey: string) => {
       const dr = dragRef.current;
-      if (!dr.active || !dr.startKey || !dr.action || !activeUser) return;
+      const currentUser = activeUserRef.current;
+      const currentData = dataRef.current;
+      if (!dr.active || !dr.startKey || !dr.action || !currentUser || !currentData) return;
 
       const spanKeys = computeDragSpanKeys(dr.startKey, endKey);
       const nextManual = new Set(dr.snapshotManual);
       const nextRules = dr.snapshotRules.map((r) => ({ ...r, exceptions: [...r.exceptions] }));
 
       for (const k of spanKeys) {
-        const { dateStr, minute } = parseCellKey(data.event.mode, k);
+        const { dateStr, minute } = parseCellKey(currentData.event.mode, k);
         if (dr.action === 'paint-manual') {
           nextManual.add(k);
         } else if (dr.action === 'erase-manual') {
@@ -337,48 +472,82 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         } else if (dr.action === 'add-exception') {
           for (const rule of nextRules) {
             if (!rule.enabled) continue;
-            if (ruleCoversCell(data.event.mode, rule, dateStr, minute) && !rule.exceptions.includes(k)) {
+            if (
+              ruleCoversCell(currentData.event.mode, rule, dateStr, minute) &&
+              !rule.exceptions.includes(k) &&
+              !rule.exceptions.includes(dateStr)
+            ) {
               rule.exceptions.push(k);
             }
           }
         } else if (dr.action === 'remove-exception') {
           for (const rule of nextRules) {
             if (!rule.enabled) continue;
-            if (ruleCoversCell(data.event.mode, rule, dateStr, minute)) {
-              rule.exceptions = rule.exceptions.filter((ex) => ex !== k);
+            if (ruleCoversCell(currentData.event.mode, rule, dateStr, minute)) {
+              if (currentData.event.mode === 'timeSlot' && rule.exceptions.includes(dateStr)) {
+                const expanded = expandSlotsRange(
+                  dateStr,
+                  Math.max(currentData.event.dayStartMin, rule.startMin),
+                  Math.min(currentData.event.dayEndMin, rule.endMin),
+                  SLOT_STEP_MIN
+                );
+                rule.exceptions = rule.exceptions.filter((ex) => ex !== dateStr);
+                for (const slot of expanded) {
+                  if (slot !== k && !rule.exceptions.includes(slot)) {
+                    rule.exceptions.push(slot);
+                  }
+                }
+              } else {
+                rule.exceptions = rule.exceptions.filter((ex) => ex !== k);
+              }
             }
           }
         }
       }
 
       const nextManualArr = [...nextManual];
-      setData((prev) => ({
-        ...prev,
-        participants: prev.participants.map((p) =>
-          p.id === activeUser.id ? { ...p, manualBusy: nextManualArr, recurringRules: nextRules } : p
-        ),
-      }));
+      dr.latestManual = nextManualArr;
+      dr.latestRules = nextRules;
+      mutationSeqRef.current += 1;
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              participants: prev.participants.map((p) =>
+                p.id === currentUser.id
+                  ? { ...p, manualBusy: nextManualArr, recurringRules: nextRules }
+                  : p
+              ),
+            }
+          : prev
+      );
     },
-    [activeUser, computeDragSpanKeys, data.event.mode]
+    [computeDragSpanKeys]
   );
 
   const handleCellDragStart = useCallback(
     (key: string) => {
-      if (!activeUser) return;
-      const { dateStr, minute } = parseCellKey(data.event.mode, key);
-      const isManual = activeUser.manualBusy.includes(key);
+      const currentUser = activeUserRef.current;
+      const currentData = dataRef.current;
+      if (!currentUser || !currentData) return;
+      const { dateStr, minute } = parseCellKey(currentData.event.mode, key);
+      const isManual = currentUser.manualBusy.includes(key);
       let hasActiveRule = false;
       let hasExceptedRule = false;
 
-      for (const rule of activeUser.recurringRules) {
+      for (const rule of currentUser.recurringRules) {
         if (!rule.enabled) continue;
-        if (ruleCoversCell(data.event.mode, rule, dateStr, minute)) {
-          if (rule.exceptions.includes(key)) hasExceptedRule = true;
-          else hasActiveRule = true;
+        if (ruleCoversCell(currentData.event.mode, rule, dateStr, minute)) {
+          if (rule.exceptions.includes(key) || rule.exceptions.includes(dateStr)) {
+            hasExceptedRule = true;
+          } else {
+            hasActiveRule = true;
+          }
         }
       }
 
-      let action: 'paint-manual' | 'erase-manual' | 'add-exception' | 'remove-exception' = 'paint-manual';
+      let action: 'paint-manual' | 'erase-manual' | 'add-exception' | 'remove-exception' =
+        'paint-manual';
       if (hasActiveRule) action = 'add-exception';
       else if (hasExceptedRule && !isManual) action = 'remove-exception';
       else if (isManual) action = 'erase-manual';
@@ -388,13 +557,18 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         action,
         startKey: key,
         lastKey: key,
-        snapshotManual: [...activeUser.manualBusy],
-        snapshotRules: activeUser.recurringRules.map((r) => ({ ...r, exceptions: [...r.exceptions] })),
+        snapshotManual: [...currentUser.manualBusy],
+        snapshotRules: currentUser.recurringRules.map((r) => ({
+          ...r,
+          exceptions: [...r.exceptions],
+        })),
+        latestManual: null,
+        latestRules: null,
       };
       setIsDragging(true);
       applyDragOptimistically(key);
     },
-    [activeUser, applyDragOptimistically, data.event.mode]
+    [applyDragOptimistically]
   );
 
   const handleCellDragMove = useCallback(
@@ -411,20 +585,22 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
       const dr = dragRef.current;
       if (!dr.active) return;
       const action = dr.action;
+      const manualToSave = dr.latestManual;
+      const rulesToSave = dr.latestRules;
       dr.active = false;
       dr.action = null;
       dr.startKey = null;
       dr.lastKey = null;
+      dr.latestManual = null;
+      dr.latestRules = null;
       setIsDragging(false);
 
       if (action === 'add-exception') showToast(t('toastMarkedException'), 'info');
       else if (action === 'remove-exception') showToast(t('toastRestoredSlot'), 'info');
 
-      if (activeUser) {
-        persistParticipantUpdate(activeUser.id, {
-          manualBusy: activeUser.manualBusy,
-          recurringRules: activeUser.recurringRules,
-        });
+      const currentUser = activeUserRef.current;
+      if (currentUser && manualToSave !== null && rulesToSave !== null) {
+        enqueueScheduleUpdate(currentUser.id, manualToSave, rulesToSave);
       }
     };
 
@@ -436,22 +612,7 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
       window.removeEventListener('touchend', finishDrag);
       window.removeEventListener('touchcancel', finishDrag);
     };
-  }, [activeUser, persistParticipantUpdate, showToast, t]);
-
-  // Top-level Handlers
-  const toggleLang = () => {
-    const next: Lang = lang === 'en' ? 'zh' : 'en';
-    setLang(next);
-    document.documentElement.lang = next === 'zh' ? 'zh-Hant' : 'en';
-    saveStoredProfile({ lang: next });
-  };
-
-  const toggleTheme = () => {
-    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
-    setTheme(next);
-    document.documentElement.classList.toggle('light', next === 'light');
-    saveStoredProfile({ theme: next });
-  };
+  }, [enqueueScheduleUpdate, showToast, t]);
 
   const handleShareLink = async () => {
     const shareUrl = `${window.location.origin}/e/${eventId}`;
@@ -461,17 +622,6 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
       // ignore clipboard restrictions
     }
     showToast(t('toastCopiedLink'), 'success');
-  };
-
-  const handleCopyHostLink = async () => {
-    if (!creds.hostToken) return;
-    const hostUrl = `${window.location.origin}/e/${eventId}?host=${encodeURIComponent(creds.hostToken)}`;
-    try {
-      await navigator.clipboard.writeText(hostUrl);
-    } catch {
-      // ignore
-    }
-    showToast(t('toastCopiedHostLink'), 'success');
   };
 
   const handleSaveEventEdits = async (patch: {
@@ -489,7 +639,8 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     try {
       const res = await fetch(`/api/events/${eventId}`, {
         method: 'PATCH',
-        headers: authHeaders(),
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify(patch),
       });
       if (!res.ok) {
@@ -506,13 +657,32 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     }
   };
 
+  const handleDeleteEvent = async () => {
+    try {
+      const res = await fetch(`/api/events/${eventId}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        showToast(t('toastActionFailed'), 'warning');
+        return;
+      }
+      setShowEditModal(false);
+      showToast(t('toastDeletedEvent'), 'success');
+      router.push('/');
+    } catch {
+      showToast(t('toastActionFailed'), 'warning');
+    }
+  };
+
   const handleToggleDurationMode = async () => {
-    if (!data.viewer.isHost) return;
+    if (!data || !data.viewer.isHost) return;
     const nextMode: DurationMode = data.event.durationMode === 'fixed' ? 'flexible' : 'fixed';
     try {
       const res = await fetch(`/api/events/${eventId}`, {
         method: 'PATCH',
-        headers: authHeaders(),
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ durationMode: nextMode }),
       });
       if (res.ok) {
@@ -529,7 +699,8 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     try {
       const res = await fetch(`/api/events/${eventId}/confirm`, {
         method: 'POST',
-        headers: authHeaders(),
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
         body: JSON.stringify({ keys }),
       });
       if (!res.ok) {
@@ -547,8 +718,12 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
   };
 
   const handleConfirmMatch = (match: ConsensusMatch) => {
-    if (!data.viewer.isHost) return;
-    if (data.event.durationMode === 'fixed' && match.unitCount > data.event.durationValue) {
+    if (!data || !data.viewer.isHost) return;
+    const targetUnits =
+      data.event.mode === 'timeSlot'
+        ? data.event.durationValue * (30 / SLOT_STEP_MIN)
+        : data.event.durationValue;
+    if (data.event.durationMode === 'fixed' && match.unitCount > targetUnits) {
       setConfirmSliceCandidate(match);
       return;
     }
@@ -556,11 +731,11 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
   };
 
   const handleUnlockEvent = async () => {
-    if (!data.viewer.isHost) return;
+    if (!data || !data.viewer.isHost) return;
     try {
       const res = await fetch(`/api/events/${eventId}/unlock`, {
         method: 'POST',
-        headers: authHeaders(),
+        credentials: 'include',
       });
       if (res.ok) {
         const updated = (await res.json()) as EventResponseDTO;
@@ -572,82 +747,112 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     }
   };
 
-  const handleJoinGuest = async (name: string, color: string, pin: string | null) => {
+  const handleSyncDiscord = async () => {
+    if (!data || syncingDiscord) return;
+    setSyncingDiscord(true);
+    try {
+      const res = await fetch(`/api/events/${eventId}/discord/sync`, {
+        method: 'POST',
+        credentials: 'include',
+      });
+      const json = (await res.json().catch(() => null)) as {
+        code?: string;
+        added?: number;
+        removed?: number;
+        upgraded?: number;
+        interestedCount?: number;
+        state?: EventResponseDTO;
+      } | null;
+
+      if (!res.ok) {
+        if (json?.code === 'DISCORD_EVENT_NOT_FOUND') {
+          showToast(t('toastDiscordEventNotFound'), 'warning');
+        } else {
+          showToast(t('toastDiscordSyncFailed'), 'warning');
+        }
+        return;
+      }
+
+      if (json?.state) {
+        setData(json.state);
+      } else {
+        await fetchEvent();
+      }
+
+      const added = json?.added ?? 0;
+      const removed = json?.removed ?? 0;
+      const upgraded = json?.upgraded ?? 0;
+      const total = json?.interestedCount ?? 0;
+      if (added > 0 || removed > 0 || upgraded > 0) {
+        showToast(t('toastDiscordSynced', { added, removed, total }), 'success');
+      } else {
+        showToast(t('toastDiscordSyncNoChange', { total }), 'info');
+      }
+    } catch {
+      showToast(t('toastDiscordSyncFailed'), 'warning');
+    } finally {
+      setSyncingDiscord(false);
+    }
+  };
+
+  const handleJoin = async (applySavedRoutines: boolean) => {
     try {
       const res = await fetch(`/api/events/${eventId}/participants`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name, color, pin }),
+        credentials: 'include',
+        body: JSON.stringify({ applySavedRoutines }),
       });
+      if (res.status === 401) {
+        setShowJoinModal(true);
+        return;
+      }
+      if (res.status === 403) {
+        setShowJoinModal(false);
+        setErrorCode('GUILD_RESTRICTED');
+        setData(null);
+        return;
+      }
+      if (res.status === 409) {
+        setShowJoinModal(false);
+        await fetchEvent();
+        return;
+      }
       if (!res.ok) {
         showToast(t('toastActionFailed'), 'warning');
         return;
       }
-      const result = await res.json();
-      const nextCreds = saveEventCreds(eventId, {
-        participantId: result.participantId,
-        participantToken: result.participantToken,
-      });
-      setCreds(nextCreds);
-      credsRef.current = nextCreds;
-      saveStoredProfile({ name, color, lang, theme });
       setShowJoinModal(false);
       setRightTab('mySchedule');
       setMobileTab('mySchedule');
-      await fetchEvent(nextCreds);
-      showToast(t('toastJoinedGuest', { name }), 'success');
+      await fetchEvent();
+      const displayName = user?.globalName || user?.username || '';
+      showToast(t('toastJoinedGuest', { name: displayName }), 'success');
     } catch {
       showToast(t('toastActionFailed'), 'warning');
-    }
-  };
-
-  const handleRejoin = async (participantId: string, pin: string | null): Promise<boolean> => {
-    try {
-      const res = await fetch(`/api/events/${eventId}/rejoin`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ participantId, pin }),
-      });
-      if (res.status === 401) {
-        showToast(t('toastWrongPin'), 'warning');
-        return false;
-      }
-      if (!res.ok) {
-        showToast(t('toastActionFailed'), 'warning');
-        return false;
-      }
-      const result = await res.json();
-      const nextCreds = saveEventCreds(eventId, {
-        participantId: result.participantId,
-        participantToken: result.participantToken,
-      });
-      setCreds(nextCreds);
-      credsRef.current = nextCreds;
-      const rejoinedUser = result.state?.participants?.find((p: ParticipantDTO) => p.id === result.participantId);
-      if (rejoinedUser) {
-        saveStoredProfile({ name: rejoinedUser.name, color: rejoinedUser.color });
-      }
-      setShowJoinModal(false);
-      await fetchEvent(nextCreds);
-      showToast(t('toastRejoined', { name: rejoinedUser?.name || '' }), 'success');
-      return true;
-    } catch {
-      showToast(t('toastActionFailed'), 'warning');
-      return false;
     }
   };
 
   const handleToggleRequired = (p: ParticipantDTO) => {
+    if (!data) return;
     if (data.viewer.isHost) {
       const nextReq = !p.requiredByHost;
-      setData((prev) => ({
-        ...prev,
-        participants: prev.participants.map((x) => (x.id === p.id ? { ...x, requiredByHost: nextReq } : x)),
-      }));
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              participants: prev.participants.map((x) =>
+                x.id === p.id ? { ...x, requiredByHost: nextReq } : x
+              ),
+            }
+          : prev
+      );
       persistParticipantUpdate(p.id, { requiredByHost: nextReq });
     } else {
       setLocalRequiredOverrides((prev) => {
-        const cur = Object.prototype.hasOwnProperty.call(prev, p.id) ? prev[p.id] : p.requiredByHost;
+        const cur = Object.prototype.hasOwnProperty.call(prev, p.id)
+          ? prev[p.id]
+          : p.requiredByHost;
         return { ...prev, [p.id]: !cur };
       });
     }
@@ -655,11 +860,11 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
   };
 
   const handleRemoveParticipant = async (pid: string) => {
-    if (!data.viewer.isHost) return;
+    if (!data || !data.viewer.isHost) return;
     try {
       const res = await fetch(`/api/events/${eventId}/participants/${pid}`, {
         method: 'DELETE',
-        headers: authHeaders(),
+        credentials: 'include',
       });
       if (res.ok) {
         const updated = (await res.json()) as EventResponseDTO;
@@ -671,68 +876,296 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     }
   };
 
-  const handleSaveBrowserRoutine = (rules: RecurringRule[]) => {
+  const handleLeaveEvent = async () => {
+    if (!data || !activeUser || data.viewer.isHost || leavingEvent) return;
+    setLeavingEvent(true);
+    try {
+      const res = await fetch(`/api/events/${eventId}/participants/${activeUser.id}`, {
+        method: 'DELETE',
+        credentials: 'include',
+      });
+      if (!res.ok) {
+        showToast(t('toastActionFailed'), 'warning');
+        return;
+      }
+      const updated = (await res.json()) as EventResponseDTO;
+      autoOpenedJoinRef.current = true;
+      setData(updated);
+      if (pinnedSpotlightId === activeUser.id) setPinnedSpotlightId(null);
+      setRightTab('participants');
+      setMobileTab('participants');
+      showToast(t('toastLeftEvent'), 'info');
+    } catch {
+      showToast(t('toastActionFailed'), 'warning');
+    } finally {
+      setLeavingEvent(false);
+    }
+  };
+
+  const handleImportSavedRoutines = async () => {
+    if (!activeUser || !data) return;
+    try {
+      const res = await fetch('/api/me/routines', {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      if (!res.ok) {
+        showToast(t('toastActionFailed'), 'warning');
+        return;
+      }
+      const json = (await res.json()) as { routines?: UserRoutineDTO[] };
+      const enabledRoutines = (json.routines || []).filter((r) => r.enabled !== false);
+      if (enabledRoutines.length === 0) {
+        showToast(t('toastNoSavedRoutinesToImport'), 'warning');
+        return;
+      }
+
+      const existingBySig = new Map<string, number>();
+      const nextRules = activeUser.recurringRules.map((r, idx) => {
+        const sig = `${r.label}|${[...r.days].sort().join(',')}|${r.startMin}|${r.endMin}`;
+        if (!existingBySig.has(sig)) existingBySig.set(sig, idx);
+        return { ...r, exceptions: [...r.exceptions] };
+      });
+
+      let addedCount = 0;
+      let mergedExceptionsCount = 0;
+      for (const sr of enabledRoutines) {
+        const clampedStart = Math.max(
+          data.event.dayStartMin,
+          Math.min(data.event.dayEndMin - SLOT_STEP_MIN, sr.startMin ?? data.event.dayStartMin)
+        );
+        const clampedEnd = Math.max(
+          clampedStart + SLOT_STEP_MIN,
+          Math.min(data.event.dayEndMin, sr.endMin ?? data.event.dayEndMin)
+        );
+        const startMin = data.event.mode === 'dateOnly' ? data.event.dayStartMin : clampedStart;
+        const endMin = data.event.mode === 'dateOnly' ? data.event.dayEndMin : clampedEnd;
+        const label = sr.label || t('recurringBusyFallback');
+        const sig = `${label}|${[...sr.days].sort().join(',')}|${startMin}|${endMin}`;
+        const existingIdx = existingBySig.get(sig);
+        if (existingIdx !== undefined) {
+          const target = nextRules[existingIdx];
+          const srExceptions = sr.exceptions || [];
+          const missing = srExceptions.filter((ex) => !target.exceptions.includes(ex));
+          if (missing.length > 0) {
+            target.exceptions = [...new Set([...target.exceptions, ...missing])].sort();
+            mergedExceptionsCount += 1;
+          }
+          continue;
+        }
+        existingBySig.set(sig, nextRules.length);
+        addedCount += 1;
+
+        nextRules.push({
+          id: `r-saved-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label,
+          days: [...sr.days],
+          startMin,
+          endMin,
+          isPublicLabel: !!sr.isPublicLabel,
+          enabled: true,
+          exceptions: [...(sr.exceptions || [])],
+        });
+      }
+
+      if (addedCount === 0 && mergedExceptionsCount === 0) {
+        showToast(t('toastImportedRoutines', { n: 0 }), 'info');
+        return;
+      }
+
+      setData((prev) =>
+        prev
+          ? {
+              ...prev,
+              participants: prev.participants.map((p) =>
+                p.id === activeUser.id ? { ...p, recurringRules: nextRules } : p
+              ),
+            }
+          : prev
+      );
+      const ok = await persistParticipantUpdate(activeUser.id, { recurringRules: nextRules });
+      if (ok) {
+        showToast(
+          t('toastImportedRoutines', { n: addedCount > 0 ? addedCount : mergedExceptionsCount }),
+          'success'
+        );
+      }
+    } catch {
+      showToast(t('toastActionFailed'), 'warning');
+    }
+  };
+
+  const handleSaveToMyRoutines = async (
+    rules: RecurringRule[],
+    options?: { silent?: boolean }
+  ) => {
     if (rules.length === 0) {
-      showToast(t('toastAddRuleFirst'), 'warning');
+      if (!options?.silent) showToast(t('toastAddRuleFirst'), 'warning');
       return;
     }
-    const payload: SavedRoutine[] = rules.map((r) => ({
-      label: r.label,
-      days: [...r.days],
-      startMin: r.startMin,
-      endMin: r.endMin,
-      isPublicLabel: r.isPublicLabel,
-      enabled: r.enabled,
-    }));
-    saveRoutines(payload);
-    setSavedRoutines(payload);
-    showToast(t('toastSavedRoutine'), 'success');
+    try {
+      const existingRes = await fetch('/api/me/routines', {
+        credentials: 'include',
+        cache: 'no-store',
+      });
+      const existingList: UserRoutineDTO[] = existingRes.ok
+        ? ((await existingRes.json()) as { routines?: UserRoutineDTO[] }).routines || []
+        : [];
+
+      const existingSigs = new Set(
+        existingList.map(
+          (r) => `${r.label}|${[...r.days].sort().join(',')}|${r.startMin}|${r.endMin}`
+        )
+      );
+
+      const merged = existingList.map((r) => ({
+        id: r.id,
+        label: r.label,
+        days: r.days,
+        startMin: r.startMin,
+        endMin: r.endMin,
+        isPublicLabel: r.isPublicLabel,
+        enabled: r.enabled,
+        exceptions: r.exceptions || [],
+      }));
+
+      let addedCount = 0;
+      for (const r of rules) {
+        const sig = `${r.label}|${[...r.days].sort().join(',')}|${r.startMin}|${r.endMin}`;
+        if (existingSigs.has(sig)) continue;
+        existingSigs.add(sig);
+        addedCount += 1;
+        merged.push({
+          id: `ur-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+          label: r.label,
+          days: [...r.days],
+          startMin: r.startMin,
+          endMin: r.endMin,
+          isPublicLabel: r.isPublicLabel,
+          enabled: r.enabled,
+          exceptions: r.exceptions || [],
+        });
+      }
+
+      if (options?.silent && addedCount === 0) {
+        return;
+      }
+
+      const putRes = await fetch('/api/me/routines', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: JSON.stringify({ routines: merged }),
+      });
+      if (!putRes.ok) {
+        if (!options?.silent) showToast(t('toastActionFailed'), 'warning');
+        return;
+      }
+      if (!options?.silent) showToast(t('toastSavedToDbRoutines'), 'success');
+    } catch {
+      if (!options?.silent) showToast(t('toastActionFailed'), 'warning');
+    }
   };
 
-  const handleApplyBrowserRoutine = () => {
-    if (!activeUser || savedRoutines.length === 0) return;
-    const added: RecurringRule[] = savedRoutines.map((sr) => {
-      const startMin = Math.max(
-        data.event.dayStartMin,
-        Math.min(data.event.dayEndMin - 30, sr.startMin ?? data.event.dayStartMin)
+  if (!data) {
+    if (fetchingEvent || (authLoading && initialErrorCode === 'UNAUTHENTICATED')) {
+      return (
+        <div className="space-y-4">
+          <Skeleton className="h-28 w-full rounded-xl" />
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_360px]">
+            <Skeleton className="h-96 w-full rounded-xl" />
+            <Skeleton className="h-96 w-full rounded-xl" />
+          </div>
+        </div>
       );
-      const endMin = Math.max(startMin + 30, Math.min(data.event.dayEndMin, sr.endMin ?? data.event.dayEndMin));
-      return {
-        id: `r-saved-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-        label: sr.label || t('recurringBusyFallback'),
-        days: [...sr.days],
-        startMin: data.event.mode === 'dateOnly' ? data.event.dayStartMin : startMin,
-        endMin: data.event.mode === 'dateOnly' ? data.event.dayEndMin : endMin,
-        isPublicLabel: !!sr.isPublicLabel,
-        enabled: sr.enabled !== false,
-        exceptions: [],
-      };
-    });
-    const nextRules = [...activeUser.recurringRules, ...added];
-    setData((prev) => ({
-      ...prev,
-      participants: prev.participants.map((p) => (p.id === activeUser.id ? { ...p, recurringRules: nextRules } : p)),
-    }));
-    persistParticipantUpdate(activeUser.id, { recurringRules: nextRules });
-    showToast(t('toastAppliedRoutine', { n: added.length }), 'success');
-  };
+    }
+
+    if (errorCode === 'GUILD_RESTRICTED') {
+      return (
+        <div className="mx-auto max-w-xl space-y-4 py-4">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-700 hover:text-brand-800 dark:text-teal-400 dark:hover:text-teal-300 transition-colors"
+          >
+            <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{t('backToEvents')}</span>
+          </Link>
+          <Alert kind="error" title={t('guildRestrictedTitle')}>
+            <div className="space-y-3">
+              <p>{t('guildRestrictedDescGeneric')}</p>
+              <div className="flex flex-wrap gap-2">
+                <Link
+                  href="/"
+                  className="inline-flex min-h-[36px] items-center rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 hover:bg-slate-50 dark:border-[#2c384a] dark:bg-[#161d27] dark:text-slate-100"
+                >
+                  {t('backToEvents')}
+                </Link>
+                <Link
+                  href="/account"
+                  className="inline-flex min-h-[36px] items-center rounded-lg bg-brand-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-brand-800 dark:bg-teal-600"
+                >
+                  {t('navAccount')}
+                </Link>
+              </div>
+            </div>
+          </Alert>
+        </div>
+      );
+    }
+
+    if (errorCode === 'NOT_FOUND') {
+      return (
+        <div className="mx-auto max-w-xl space-y-4 py-4">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-700 hover:text-brand-800 dark:text-teal-400 dark:hover:text-teal-300 transition-colors"
+          >
+            <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{t('backToEvents')}</span>
+          </Link>
+          <Alert kind="error" title={t('eventNotFoundTitle')}>
+            {t('eventNotFoundDesc')}
+          </Alert>
+        </div>
+      );
+    }
+
+    return (
+      <div className="space-y-4 py-4">
+        <div className="mx-auto max-w-xl">
+          <Link
+            href="/"
+            className="inline-flex items-center gap-1.5 text-sm font-medium text-brand-700 hover:text-brand-800 dark:text-teal-400 dark:hover:text-teal-300 transition-colors"
+          >
+            <ArrowLeft className="h-4 w-4 shrink-0" aria-hidden="true" />
+            <span>{t('backToEvents')}</span>
+          </Link>
+        </div>
+        <SignInGate nextPath={`/e/${eventId}`} onSignedIn={fetchEvent} />
+      </div>
+    );
+  }
 
   const spotlightId = hoverSpotlightId || pinnedSpotlightId;
+  const hostParticipant = data.participants.find(
+    (p) => p.id === data.event.hostParticipantId
+  );
 
   const calendarSection = (
-    <div className="space-y-3 min-w-0">
+    <div className="space-y-3.5 min-w-0">
       <ConsensusStrip
         event={data.event}
         consensus={consensus}
         isHost={data.viewer.isHost}
-        lang={lang}
         previewMatchId={previewMatchId}
-        t={t}
+        syncingDiscord={syncingDiscord}
         onTogglePreview={(id) => setPreviewMatchId((prev) => (prev === id ? null : id))}
         onClearPreview={() => setPreviewMatchId(null)}
         onConfirmMatch={handleConfirmMatch}
         onUnlockEvent={handleUnlockEvent}
         onToggleDurationMode={handleToggleDurationMode}
+        onSyncDiscord={handleSyncDiscord}
+        onOpenDiscordEventModal={() => setShowDiscordEventModal(true)}
       />
 
       <CalendarPanel
@@ -742,9 +1175,7 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         viewMode={viewMode}
         spotlightId={spotlightId}
         previewMatch={previewMatch}
-        lang={lang}
         isDragging={isDragging}
-        t={t}
         onSetViewMode={setViewMode}
         onClearSpotlight={() => {
           setPinnedSpotlightId(null);
@@ -763,11 +1194,9 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
       participants={data.participants}
       activeUser={activeUser}
       isHost={data.viewer.isHost}
-      lang={lang}
       spotlightId={spotlightId}
       previewMatch={previewMatch}
       localRequiredOverrides={localRequiredOverrides}
-      t={t}
       onHoverParticipant={setHoverSpotlightId}
       onPinSpotlight={setPinnedSpotlightId}
       onHighlightOnMobileCalendar={(pid) => {
@@ -780,6 +1209,7 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         setPreviewMatchId(null);
       }}
       onRemoveParticipant={handleRemoveParticipant}
+      onLeaveEvent={handleLeaveEvent}
       onGotoMySchedule={() => {
         setRightTab('mySchedule');
         setMobileTab('mySchedule');
@@ -792,198 +1222,250 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
     <MyScheduleTab
       event={data.event}
       activeUser={activeUser}
-      lang={lang}
-      savedRoutines={savedRoutines}
-      t={t}
       onOpenJoinModal={() => setShowJoinModal(true)}
-      onUpdateProfile={(name, color) => {
+      onUpdateProfile={(name) => {
         if (!activeUser) return;
-        saveStoredProfile({ name, color });
-        setData((prev) => ({
-          ...prev,
-          participants: prev.participants.map((p) => (p.id === activeUser.id ? { ...p, name, color } : p)),
-        }));
-        persistParticipantUpdate(activeUser.id, { name, color }).then((ok) => {
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                participants: prev.participants.map((p) =>
+                  p.id === activeUser.id ? { ...p, name } : p
+                ),
+              }
+            : prev
+        );
+        persistParticipantUpdate(activeUser.id, { name }).then((ok) => {
           if (ok) showToast(t('toastProfileSaved'), 'success');
         });
       }}
       onConfirmAvailability={() => {
         if (!activeUser) return;
-        setData((prev) => ({
-          ...prev,
-          participants: prev.participants.map((p) =>
-            p.id === activeUser.id ? { ...p, status: 'responded' } : p
-          ),
-        }));
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                participants: prev.participants.map((p) =>
+                  p.id === activeUser.id ? { ...p, status: 'responded' } : p
+                ),
+              }
+            : prev
+        );
         persistParticipantUpdate(activeUser.id, { status: 'responded' }).then((ok) => {
           if (ok) showToast(t('toastMovedJoined', { name: activeUser.name }), 'success');
         });
       }}
       onMarkAllFree={() => {
         if (!activeUser) return;
-        setData((prev) => ({
-          ...prev,
-          participants: prev.participants.map((p) =>
-            p.id === activeUser.id ? { ...p, status: 'responded', manualBusy: [], recurringRules: [] } : p
-          ),
-        }));
-        persistParticipantUpdate(activeUser.id, { status: 'responded', manualBusy: [], recurringRules: [] }).then(
-          (ok) => {
-            if (ok) showToast(t('toastMarkedAllFree', { name: activeUser.name }), 'success');
-          }
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                participants: prev.participants.map((p) =>
+                  p.id === activeUser.id
+                    ? { ...p, status: 'responded', manualBusy: [], recurringRules: [] }
+                    : p
+                ),
+              }
+            : prev
         );
+        persistParticipantUpdate(activeUser.id, {
+          status: 'responded',
+          manualBusy: [],
+          recurringRules: [],
+        }).then((ok) => {
+          if (ok) showToast(t('toastMarkedAllFree', { name: activeUser.name }), 'success');
+        });
       }}
       onUpdateSchedule={(nextManualBusy, nextRules) => {
         if (!activeUser) return;
-        setData((prev) => ({
-          ...prev,
-          participants: prev.participants.map((p) =>
-            p.id === activeUser.id ? { ...p, manualBusy: nextManualBusy, recurringRules: nextRules } : p
-          ),
-        }));
-        persistParticipantUpdate(activeUser.id, { manualBusy: nextManualBusy, recurringRules: nextRules });
+        setData((prev) =>
+          prev
+            ? {
+                ...prev,
+                participants: prev.participants.map((p) =>
+                  p.id === activeUser.id
+                    ? { ...p, manualBusy: nextManualBusy, recurringRules: nextRules }
+                    : p
+                ),
+              }
+            : prev
+        );
+        enqueueScheduleUpdate(activeUser.id, nextManualBusy, nextRules);
       }}
-      onSaveBrowserRoutine={handleSaveBrowserRoutine}
-      onApplyBrowserRoutine={handleApplyBrowserRoutine}
+      onImportSavedRoutines={handleImportSavedRoutines}
+      onSaveToMyRoutines={handleSaveToMyRoutines}
       onToast={showToast}
     />
   );
 
   return (
-    <div className="max-w-[1440px] mx-auto px-3 sm:px-5 py-3 sm:py-4 space-y-3">
+    <div className="space-y-4">
       {!activeUser && (
-        <div
-          className="rounded-lg border border-[var(--primary)] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
-          style={{ background: 'color-mix(in srgb, var(--primary) 10%, var(--card))' }}
+        <Alert
+          kind="info"
+          action={
+            <Button variant="primary" size="sm" onClick={() => setShowJoinModal(true)}>
+              {t('joinBannerBtn')}
+            </Button>
+          }
         >
-          <span className="text-[var(--foreground)]">{t('joinBannerGuest')}</span>
-          <button
-            type="button"
-            onClick={() => setShowJoinModal(true)}
-            className="px-3 py-1 rounded-md bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer"
-          >
-            {t('joinBannerBtn')}
-          </button>
-        </div>
+          {t('joinBannerGuest')}
+        </Alert>
       )}
 
       <TopBar
         event={data.event}
+        hostAvatarUrl={hostParticipant?.avatarUrl}
+        hostColor={hostParticipant?.color}
         isHost={data.viewer.isHost}
-        lang={lang}
-        theme={theme}
-        t={t}
-        onToggleLang={toggleLang}
-        onToggleTheme={toggleTheme}
+        hasJoined={Boolean(activeUser)}
+        leavingEvent={leavingEvent}
+        syncingDiscord={syncingDiscord}
         onShareLink={handleShareLink}
         onOpenEdit={() => setShowEditModal(true)}
+        onJoinEvent={() => setShowJoinModal(true)}
+        onLeaveEvent={handleLeaveEvent}
+        onSyncDiscord={handleSyncDiscord}
+        onOpenDiscordEventModal={() => setShowDiscordEventModal(true)}
       />
 
-      {/* Mobile 3-tab navigation (< lg) */}
-      <div className="grid lg:hidden grid-cols-3 rounded-lg border border-[var(--border)] bg-[var(--card)] p-0.5 text-xs">
+      {/* Mobile 3-tab navigation (< lg), sits cleanly above AppShell's fixed bottom tab bar */}
+      <div
+        role="tablist"
+        aria-label="Event workspace sections"
+        className="grid lg:hidden grid-cols-3 gap-1 rounded-xl border border-slate-200 bg-white p-1 shadow-xs dark:border-[#242e3d] dark:bg-[#161d27]"
+      >
         <button
           type="button"
+          role="tab"
+          aria-selected={mobileTab === 'calendar'}
           onClick={() => setMobileTab('calendar')}
-          className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+          className={cx(
+            'min-h-[44px] px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer',
             mobileTab === 'calendar'
-              ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-              : 'text-[var(--muted-foreground)] tab-soft-blue'
-          }`}
+              ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#1d2634]'
+          )}
         >
           {t('mobileTabCalendar')}
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={mobileTab === 'participants'}
           onClick={() => setMobileTab('participants')}
-          className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+          className={cx(
+            'min-h-[44px] px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer',
             mobileTab === 'participants'
-              ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-              : 'text-[var(--muted-foreground)] tab-soft-blue'
-          }`}
+              ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#1d2634]'
+          )}
         >
           {t('tabParticipants', { n: data.participants.length })}
         </button>
         <button
           type="button"
+          role="tab"
+          aria-selected={mobileTab === 'mySchedule'}
           onClick={() => setMobileTab('mySchedule')}
-          className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
+          className={cx(
+            'min-h-[44px] px-2 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1',
             mobileTab === 'mySchedule'
-              ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-              : 'text-[var(--muted-foreground)] tab-soft-blue'
-          }`}
+              ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+              : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-300 dark:hover:bg-[#1d2634]'
+          )}
         >
-          {t('tabMySchedule')}
+          <span>{t('tabMySchedule')}</span>
           {activeUser?.status === 'pending' && (
-            <span className="ml-1 inline-block w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--warning)' }} />
+            <span className="inline-block w-2 h-2 rounded-full bg-amber-500" aria-hidden="true" />
           )}
         </button>
       </div>
 
       {/* Desktop 2-column layout (lg+) */}
-      <main className="hidden lg:grid lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px] gap-3 items-start">
-        <section>{calendarSection}</section>
-        <aside className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-3.5 flex flex-col space-y-3 h-fit">
-          <div className="grid grid-cols-2 rounded-lg border border-[var(--border)] bg-[var(--content)] p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setRightTab('participants')}
-              className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
-                rightTab === 'participants'
-                  ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                  : 'text-[var(--muted-foreground)] tab-soft-blue'
-              }`}
+      <div className="hidden lg:grid lg:grid-cols-[minmax(0,1fr)_340px] xl:grid-cols-[minmax(0,1fr)_380px] gap-4 items-start">
+        <section aria-label={t('mobileTabCalendar')}>{calendarSection}</section>
+        <aside>
+          <Card padding="sm" className="flex flex-col space-y-3 h-fit">
+            <div
+              role="tablist"
+              aria-label="Sidebar panels"
+              className="grid grid-cols-2 gap-1 rounded-lg border border-slate-200 bg-slate-100 p-0.5 dark:border-[#2c384a] dark:bg-[#131922]"
             >
-              {t('tabParticipants', { n: data.participants.length })}
-            </button>
-            <button
-              type="button"
-              onClick={() => setRightTab('mySchedule')}
-              className={`py-1.5 rounded-md font-medium transition-colors cursor-pointer ${
-                rightTab === 'mySchedule'
-                  ? 'bg-[var(--primary)] text-[var(--primary-foreground)]'
-                  : 'text-[var(--muted-foreground)] tab-soft-blue'
-              }`}
-            >
-              {t('tabMySchedule')}
-              {activeUser?.status === 'pending' && (
-                <span className="ml-1 inline-block w-2 h-2 rounded-full" style={{ backgroundColor: 'var(--warning)' }} />
-              )}
-            </button>
-          </div>
-          {rightTab === 'participants' ? participantsPanel : mySchedulePanel}
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === 'participants'}
+                onClick={() => setRightTab('participants')}
+                className={cx(
+                  'min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer',
+                  rightTab === 'participants'
+                    ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                )}
+              >
+                {t('tabParticipants', { n: data.participants.length })}
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={rightTab === 'mySchedule'}
+                onClick={() => setRightTab('mySchedule')}
+                className={cx(
+                  'min-h-[36px] px-2 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer inline-flex items-center justify-center gap-1',
+                  rightTab === 'mySchedule'
+                    ? 'bg-brand-700 text-white shadow-xs dark:bg-teal-600'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-300 dark:hover:text-white'
+                )}
+              >
+                <span>{t('tabMySchedule')}</span>
+                {activeUser?.status === 'pending' && (
+                  <span className="inline-block w-2 h-2 rounded-full bg-amber-500" aria-hidden="true" />
+                )}
+              </button>
+            </div>
+            {rightTab === 'participants' ? participantsPanel : mySchedulePanel}
+          </Card>
         </aside>
-      </main>
+      </div>
 
       {/* Mobile active tab content (< lg) */}
-      <main className="lg:hidden">
+      <div className="lg:hidden pb-safe">
         {mobileTab === 'calendar' && calendarSection}
-        {mobileTab === 'participants' && (
-          <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-3">{participantsPanel}</div>
-        )}
-        {mobileTab === 'mySchedule' && (
-          <div className="rounded-xl bg-[var(--card)] border border-[var(--border)] p-3">{mySchedulePanel}</div>
-        )}
-      </main>
+        {mobileTab === 'participants' && <Card padding="sm">{participantsPanel}</Card>}
+        {mobileTab === 'mySchedule' && <Card padding="sm">{mySchedulePanel}</Card>}
+      </div>
 
       {showJoinModal && (
         <JoinModal
-          participants={data.participants}
-          t={t}
+          eventId={eventId}
           onClose={() => setShowJoinModal(false)}
-          onJoin={handleJoinGuest}
-          onRejoin={handleRejoin}
+          onJoin={handleJoin}
         />
       )}
 
       {showEditModal && data.viewer.isHost && (
         <EditEventModal
           event={data.event}
-          hostToken={creds.hostToken || null}
-          lang={lang}
-          t={t}
           onClose={() => setShowEditModal(false)}
           onSave={handleSaveEventEdits}
-          onCopyHostLink={handleCopyHostLink}
+          onDelete={handleDeleteEvent}
+          onToast={showToast}
+        />
+      )}
+
+      {showDiscordEventModal && data.viewer.isHost && (
+        <DiscordEventModal
+          event={data.event}
+          onClose={() => setShowDiscordEventModal(false)}
+          onUpdated={async (nextState) => {
+            if (nextState) {
+              setData(nextState);
+            } else {
+              await fetchEvent();
+            }
+          }}
           onToast={showToast}
         />
       )}
@@ -992,29 +1474,37 @@ export function EventWorkspace({ eventId, initialData }: EventWorkspaceProps) {
         <ConfirmSliceModal
           event={data.event}
           candidate={confirmSliceCandidate}
-          lang={lang}
-          t={t}
           onClose={() => setConfirmSliceCandidate(null)}
           onPickKeys={executeConfirmKeys}
+          onPublished={fetchEvent}
         />
       )}
 
       {toasts.length > 0 && (
-        <div className="fixed bottom-4 right-4 z-50 flex flex-col gap-2 pointer-events-none">
+        <div className="fixed bottom-20 right-4 md:bottom-5 z-50 flex flex-col gap-2 pointer-events-none pb-safe">
           {toasts.map((item) => {
-            const borderColor =
+            const dotClass =
               item.tone === 'success'
-                ? 'var(--success)'
+                ? 'bg-emerald-600 dark:bg-emerald-400'
                 : item.tone === 'warning'
-                ? 'var(--warning)'
-                : 'var(--primary)';
+                ? 'bg-amber-500 dark:bg-amber-400'
+                : 'bg-brand-700 dark:bg-teal-400';
+            const borderClass =
+              item.tone === 'success'
+                ? 'border-emerald-300 dark:border-emerald-700'
+                : item.tone === 'warning'
+                ? 'border-amber-300 dark:border-amber-700'
+                : 'border-brand-600/40 dark:border-teal-700';
             return (
               <div
                 key={item.id}
-                className="pointer-events-auto px-3.5 py-2 rounded-lg bg-[var(--card)] border text-xs text-[var(--foreground)] flex items-center gap-2"
-                style={{ borderColor }}
+                role="status"
+                className={cx(
+                  'pointer-events-auto px-3.5 py-2.5 rounded-xl bg-white border shadow-lg text-xs font-medium text-slate-900 flex items-center gap-2 dark:bg-[#161d27] dark:text-slate-100',
+                  borderClass
+                )}
               >
-                <span className="w-2 h-2 rounded-full shrink-0" style={{ backgroundColor: borderColor }} />
+                <span className={cx('w-2 h-2 rounded-full shrink-0', dotClass)} />
                 <span>{item.msg}</span>
               </div>
             );

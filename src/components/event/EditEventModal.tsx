@@ -1,16 +1,18 @@
 'use client';
 
-import { useState } from 'react';
+import { Hash, Lock, Server, Trash2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useAppPreferences } from '@/components/AppPreferencesProvider';
+import { useAuth } from '@/components/AuthProvider';
 import { DatePicker, DateTimePicker } from '@/components/DatePicker';
+import { Button, Card } from '@/components/ui';
 import { validateEventDatesAndDuration } from '@/lib/consensus';
 import { diffDays, formatMinutes } from '@/lib/dates';
-import type { DurationMode, EventDTO, Lang } from '@/lib/types';
+import type { DiscordGuildChannels, DiscordGuildsResponse, EventWithDiscord } from '@/lib/discordFormat';
+import type { DurationMode } from '@/lib/types';
 
 interface EditEventModalProps {
-  event: EventDTO;
-  hostToken: string | null;
-  lang: Lang;
-  t: (key: string, vars?: Record<string, string | number>) => string;
+  event: EventWithDiscord;
   onClose: () => void;
   onSave: (patch: {
     title: string;
@@ -23,21 +25,27 @@ interface EditEventModalProps {
     durationMode: DurationMode;
     durationValue: number;
     deadline: string | null;
+    discordGuildId?: string | null;
+    discordGuildName?: string | null;
+    restrictToGuild?: boolean;
+    discordChannelId?: string | null;
   }) => Promise<void>;
-  onCopyHostLink: () => void;
+  onDelete?: () => Promise<void>;
   onToast: (msg: string, tone?: 'info' | 'success' | 'warning') => void;
 }
 
+const INPUT_CLASS =
+  'w-full min-h-[44px] sm:min-h-[38px] rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 px-3 py-2 text-sm sm:text-xs dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:placeholder:text-slate-500';
+
 export function EditEventModal({
   event,
-  hostToken,
-  lang,
-  t,
   onClose,
   onSave,
-  onCopyHostLink,
+  onDelete,
   onToast,
 }: EditEventModalProps) {
+  const { lang, t } = useAppPreferences();
+  const { guilds } = useAuth();
   const [title, setTitle] = useState(event.title);
   const [location, setLocation] = useState(event.location);
   const [description, setDescription] = useState(event.description);
@@ -48,10 +56,83 @@ export function EditEventModal({
   const [durationMode, setDurationMode] = useState<DurationMode>(event.durationMode);
   const [durationValue, setDurationValue] = useState(event.durationValue);
   const [deadline, setDeadline] = useState(event.deadline || '');
+  const [discordGuildId, setDiscordGuildId] = useState(event.discordGuildId || '');
+  const [restrictToGuild, setRestrictToGuild] = useState(event.restrictToGuild);
+  const [discordChannelId, setDiscordChannelId] = useState(event.discordChannelId || '');
+  const [botConfigured, setBotConfigured] = useState<boolean | null>(null);
+  const [botGuilds, setBotGuilds] = useState<DiscordGuildChannels[]>([]);
   const [saving, setSaving] = useState(false);
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    document.addEventListener('keydown', onKeyDown);
+    return () => document.removeEventListener('keydown', onKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch('/api/discord/guilds', { credentials: 'include', cache: 'no-store' })
+      .then((res) => (res.ok ? (res.json() as Promise<DiscordGuildsResponse>) : null))
+      .then((data) => {
+        if (cancelled || !data) return;
+        setBotConfigured(Boolean(data.botConfigured));
+        setBotGuilds(Array.isArray(data.guilds) ? data.guilds : []);
+      })
+      .catch(() => {
+        if (!cancelled) setBotConfigured(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const guildOptions =
+    event.discordGuildId && !guilds.some((g) => g.id === event.discordGuildId)
+      ? [
+          {
+            id: event.discordGuildId,
+            name: event.discordGuildName || event.discordGuildId,
+            icon: null,
+            permissions: '0',
+          },
+          ...guilds,
+        ]
+      : guilds;
+
+  const selectedGuild = guildOptions.find((g) => g.id === discordGuildId) || null;
+  const selectedBotGuild = botGuilds.find((g) => g.id === discordGuildId) || null;
+  const availableTextChannels = selectedBotGuild?.textChannels || [];
 
   const maxDays = Math.max(1, diffDays(searchStart, searchEnd) + 1);
-  const maxSlots = Math.max(1, Math.floor((dayEndMin - dayStartMin) / 30));
+  const maxHalfHours = Math.floor((dayEndMin - dayStartMin) / 30);
+
+  const handleDayStartChange = (nextStart: number) => {
+    setDayStartMin(nextStart);
+    const nextEnd = dayEndMin <= nextStart ? Math.min(1440, nextStart + 60) : dayEndMin;
+    if (nextEnd !== dayEndMin) setDayEndMin(nextEnd);
+    const nextMaxHalfHours = Math.floor((nextEnd - nextStart) / 30);
+    if (nextMaxHalfHours < 1) {
+      setDurationMode('flexible');
+    } else if (durationValue > nextMaxHalfHours) {
+      setDurationValue(nextMaxHalfHours);
+    }
+  };
+
+  const handleDayEndChange = (nextEnd: number) => {
+    setDayEndMin(nextEnd);
+    if (nextEnd > dayStartMin) {
+      const nextMaxHalfHours = Math.floor((nextEnd - dayStartMin) / 30);
+      if (nextMaxHalfHours < 1) {
+        setDurationMode('flexible');
+      } else if (durationValue > nextMaxHalfHours) {
+        setDurationValue(nextMaxHalfHours);
+      }
+    }
+  };
 
   const handleSearchStartChange = (val: string) => {
     setSearchStart(val);
@@ -72,9 +153,9 @@ export function EditEventModal({
     }
   };
 
-  const timeOptions = (start: number, end: number) => {
+  const timeOptions = (start: number, end: number, step = 15) => {
     const out: number[] = [];
-    for (let m = start; m <= end; m += 30) out.push(m);
+    for (let m = start; m <= end; m += step) out.push(m);
     return out;
   };
 
@@ -116,62 +197,76 @@ export function EditEventModal({
       durationMode,
       durationValue: event.mode === 'dateOnly' ? Math.min(durationValue, maxDays) : durationValue,
       deadline: deadline.trim() || null,
+      discordGuildId: selectedGuild ? selectedGuild.id : null,
+      discordGuildName: selectedGuild ? selectedGuild.name : null,
+      restrictToGuild: selectedGuild ? restrictToGuild : false,
+      discordChannelId: selectedGuild && discordChannelId ? discordChannelId : null,
     });
     setSaving(false);
   };
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
-      style={{ background: 'color-mix(in srgb, var(--background) 70%, transparent)' }}
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-[2px]"
+      onClick={onClose}
     >
-      <div className="w-full max-w-md rounded-xl bg-[var(--card)] border border-[var(--border)] p-4 space-y-3 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between">
-          <h3 className="text-sm font-semibold text-[var(--foreground)]">{t('editModalTitle')}</h3>
+      <Card
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="edit-modal-title"
+        padding="md"
+        className="w-full max-w-md space-y-3.5 max-h-[90vh] overflow-y-auto shadow-xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <h3 id="edit-modal-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
+            {t('editModalTitle')}
+          </h3>
           <button
             type="button"
             onClick={onClose}
-            className="text-[var(--muted-foreground)] hover:text-[var(--foreground)] text-base leading-none cursor-pointer"
+            aria-label={t('cancelBtn')}
+            className="tap -mr-2 inline-flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 hover:text-slate-900 dark:text-slate-400 dark:hover:bg-[#1d2634] dark:hover:text-slate-100 transition-colors cursor-pointer"
           >
-            ×
+            <X className="w-4 h-4" aria-hidden="true" />
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-2.5 text-xs">
-          <label className="block space-y-1">
-            <span className="font-medium text-[var(--foreground)]">{t('eventNameLabel')}</span>
+        <form onSubmit={handleSubmit} className="space-y-3 text-xs">
+          <label className="block space-y-1.5">
+            <span className="font-medium text-slate-800 dark:text-slate-200">{t('eventNameLabel')}</span>
             <input
               type="text"
               required
               value={title}
               onChange={(e) => setTitle(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-1.5 text-xs"
+              className={INPUT_CLASS}
             />
           </label>
 
-          <label className="block space-y-1">
-            <span className="font-medium text-[var(--foreground)]">{t('locationFieldLabel')}</span>
+          <label className="block space-y-1.5">
+            <span className="font-medium text-slate-800 dark:text-slate-200">{t('locationFieldLabel')}</span>
             <input
               type="text"
               value={location}
               onChange={(e) => setLocation(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-1.5 text-xs"
+              className={INPUT_CLASS}
             />
           </label>
 
-          <label className="block space-y-1">
-            <span className="font-medium text-[var(--foreground)]">{t('descriptionFieldLabel')}</span>
+          <label className="block space-y-1.5">
+            <span className="font-medium text-slate-800 dark:text-slate-200">{t('descriptionFieldLabel')}</span>
             <textarea
               rows={2}
               value={description}
               onChange={(e) => setDescription(e.target.value)}
-              className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-1.5 text-xs"
+              className="w-full rounded-lg border border-slate-300 bg-white text-slate-900 placeholder:text-slate-400 px-3 py-2 text-sm sm:text-xs dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:placeholder:text-slate-500"
             />
           </label>
 
-          <div className="grid grid-cols-2 gap-2">
-            <div className="space-y-1">
-              <span className="block font-medium text-[var(--foreground)]">{t('searchStartLabel')}</span>
+          <div className="grid grid-cols-2 gap-2.5">
+            <div className="space-y-1.5">
+              <span className="block font-medium text-slate-800 dark:text-slate-200">{t('searchStartLabel')}</span>
               <DatePicker
                 value={searchStart}
                 onChange={handleSearchStartChange}
@@ -179,8 +274,8 @@ export function EditEventModal({
                 ariaLabel={t('searchStartLabel')}
               />
             </div>
-            <div className="space-y-1">
-              <span className="block font-medium text-[var(--foreground)]">{t('searchEndLabel')}</span>
+            <div className="space-y-1.5">
+              <span className="block font-medium text-slate-800 dark:text-slate-200">{t('searchEndLabel')}</span>
               <DatePicker
                 value={searchEnd}
                 min={searchStart}
@@ -192,29 +287,33 @@ export function EditEventModal({
           </div>
 
           {event.mode === 'timeSlot' && (
-            <div className="grid grid-cols-2 gap-2">
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--foreground)]">{t('dailyStartLabel')}</span>
+            <div className="grid grid-cols-2 gap-2.5">
+              <label className="block space-y-1.5">
+                <span className="font-medium text-slate-800 dark:text-slate-200">
+                  {t('dailyStartLabel')} (HKT)
+                </span>
                 <select
                   value={dayStartMin}
-                  onChange={(e) => setDayStartMin(Number(e.target.value))}
-                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-2.5 py-1.5 text-xs"
+                  onChange={(e) => handleDayStartChange(Number(e.target.value))}
+                  className={INPUT_CLASS}
                 >
-                  {timeOptions(420, 1200).map((m) => (
+                  {timeOptions(0, 1425, 15).map((m) => (
                     <option key={m} value={m}>
                       {formatMinutes(m)}
                     </option>
                   ))}
                 </select>
               </label>
-              <label className="block space-y-1">
-                <span className="font-medium text-[var(--foreground)]">{t('dailyEndLabel')}</span>
+              <label className="block space-y-1.5">
+                <span className="font-medium text-slate-800 dark:text-slate-200">
+                  {t('dailyEndLabel')} (HKT)
+                </span>
                 <select
                   value={dayEndMin}
-                  onChange={(e) => setDayEndMin(Number(e.target.value))}
-                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-2.5 py-1.5 text-xs"
+                  onChange={(e) => handleDayEndChange(Number(e.target.value))}
+                  className={INPUT_CLASS}
                 >
-                  {timeOptions(480, 1410).map((m) => (
+                  {timeOptions(15, 1440, 15).map((m) => (
                     <option key={m} value={m}>
                       {formatMinutes(m)}
                     </option>
@@ -224,24 +323,28 @@ export function EditEventModal({
             </div>
           )}
 
-          <div className="grid grid-cols-2 gap-2">
-            <label className="block space-y-1">
-              <span className="font-medium text-[var(--foreground)]">{t('durationModeLabel')}</span>
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="block space-y-1.5">
+              <span className="font-medium text-slate-800 dark:text-slate-200">{t('durationModeLabel')}</span>
               <select
                 value={durationMode}
                 onChange={(e) => setDurationMode(e.target.value === 'flexible' ? 'flexible' : 'fixed')}
-                className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-2.5 py-1.5 text-xs"
+                className={INPUT_CLASS}
               >
-                <option value="fixed">{t('targetDurationOption')}</option>
+                <option value="fixed" disabled={event.mode === 'timeSlot' && maxHalfHours < 1}>
+                  {t('targetDurationOption')}
+                </option>
                 <option value="flexible">{t('flexibleOption')}</option>
               </select>
             </label>
 
-            <label className="block space-y-1">
-              <span className="font-medium text-[var(--foreground)]">
+            <label className="block space-y-1.5">
+              <span className="font-medium text-slate-800 dark:text-slate-200">
                 {event.mode === 'dateOnly' ? t('targetDaysLabel') : t('targetDurationLabel')}{' '}
                 {event.mode === 'dateOnly' && (
-                  <span className="text-[var(--muted-foreground)] font-normal">{t('maxDaysHint', { n: maxDays })}</span>
+                  <span className="text-slate-500 dark:text-slate-400 font-normal">
+                    {t('maxDaysHint', { n: maxDays })}
+                  </span>
                 )}
               </span>
               {event.mode === 'dateOnly' ? (
@@ -251,16 +354,17 @@ export function EditEventModal({
                   max={maxDays}
                   value={Math.min(durationValue, maxDays)}
                   onChange={(e) => setDurationValue(Math.max(1, Number(e.target.value) || 1))}
-                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-3 py-1.5 text-xs"
+                  className={INPUT_CLASS}
                 />
               ) : (
                 <select
-                  value={Math.min(durationValue, maxSlots)}
+                  value={Math.min(durationValue, Math.max(1, maxHalfHours))}
+                  disabled={durationMode === 'flexible' || maxHalfHours < 1}
                   onChange={(e) => setDurationValue(Number(e.target.value))}
-                  className="w-full rounded-lg border border-[var(--border)] bg-[var(--content)] text-[var(--foreground)] px-2.5 py-1.5 text-xs"
+                  className={INPUT_CLASS}
                 >
-                  {[1, 2, 3, 4, 5, 6, 8, 10, 12]
-                    .filter((s) => s <= maxSlots)
+                  {[1, 2, 3, 4, 5, 6, 8, 10, 12, 16, 20, 24, 32, 48]
+                    .filter((s) => s <= maxHalfHours)
                     .map((slots) => (
                       <option key={slots} value={slots}>
                         {t('hoursOption', { n: (slots * 0.5).toFixed(1).replace(/\.0$/, '') })}
@@ -271,8 +375,8 @@ export function EditEventModal({
             </label>
           </div>
 
-          <div className="space-y-1">
-            <span className="block font-medium text-[var(--foreground)]">{t('deadlineFieldLabel')}</span>
+          <div className="space-y-1.5">
+            <span className="block font-medium text-slate-800 dark:text-slate-200">{t('deadlineFieldLabel')}</span>
             <DateTimePicker
               value={deadline}
               max={`${searchStart}T23:59`}
@@ -282,39 +386,142 @@ export function EditEventModal({
             />
           </div>
 
-          {hostToken && (
-            <div className="rounded-lg border border-[var(--card-border)] bg-[var(--content)] p-2.5 space-y-1.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs text-[var(--muted-foreground)]">{t('hostLinkHint')}</span>
-              </div>
-              <button
-                type="button"
-                onClick={onCopyHostLink}
-                className="w-full py-1.5 rounded border border-[var(--border)] bg-[var(--card)] hover-soft-blue text-xs font-medium text-[var(--foreground)] transition-colors cursor-pointer"
+          <div className="space-y-2 rounded-xl border border-slate-200 bg-slate-50/70 p-3 dark:border-[#242e3d] dark:bg-[#131922]">
+            <label className="block space-y-1">
+              <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                <Server className="h-3.5 w-3.5 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                <span>{t('discordGuildLabel')}</span>
+              </span>
+              <select
+                value={discordGuildId}
+                onChange={(e) => {
+                  const nextId = e.target.value;
+                  setDiscordGuildId(nextId);
+                  if (nextId !== discordGuildId) setDiscordChannelId('');
+                  if (!nextId) setRestrictToGuild(false);
+                }}
+                className={INPUT_CLASS}
               >
-                {t('copyHostLinkBtn')}
-              </button>
-            </div>
-          )}
+                <option value="">{t('discordGuildNone')}</option>
+                {guildOptions.map((g) => (
+                  <option key={g.id} value={g.id}>
+                    {g.name}
+                  </option>
+                ))}
+              </select>
+            </label>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-[var(--card-border)]">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 py-1.5 rounded-lg border border-[var(--border)] hover-soft-blue text-[var(--muted-foreground)] transition-colors cursor-pointer"
-            >
-              {t('cancelBtn')}
-            </button>
-            <button
-              type="submit"
-              disabled={saving}
-              className="px-3 py-1.5 rounded-lg bg-[var(--primary)] text-[var(--primary-foreground)] font-medium cursor-pointer disabled:opacity-60"
-            >
-              {t('saveChangesBtn')}
-            </button>
+            {selectedGuild ? (
+              <div className="space-y-2">
+                <label className="flex items-start gap-2 text-xs text-slate-700 dark:text-slate-300 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={restrictToGuild}
+                    onChange={(e) => setRestrictToGuild(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded accent-brand-700 dark:accent-teal-500 cursor-pointer"
+                  />
+                  <span className="inline-flex items-center gap-1 font-medium text-slate-900 dark:text-slate-100">
+                    <Lock className="h-3 w-3 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                    <span>{t('restrictToGuildLabel')}</span>
+                  </span>
+                </label>
+
+                {botConfigured === true && selectedBotGuild ? (
+                  <label className="block space-y-1 pt-1 border-t border-slate-200/80 dark:border-[#242e3d]">
+                    <span className="inline-flex items-center gap-1.5 font-medium text-slate-800 dark:text-slate-200">
+                      <Hash className="h-3.5 w-3.5 text-brand-700 dark:text-teal-400" aria-hidden="true" />
+                      <span>{t('discordChannelLabel')}</span>
+                    </span>
+                    <select
+                      value={discordChannelId}
+                      onChange={(e) => setDiscordChannelId(e.target.value)}
+                      className={INPUT_CLASS}
+                    >
+                      <option value="">{t('discordChannelNone')}</option>
+                      {availableTextChannels.map((ch) => (
+                        <option key={ch.id} value={ch.id}>
+                          #{ch.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : botConfigured === true && !selectedBotGuild ? (
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 pt-1 border-t border-slate-200/80 dark:border-[#242e3d]">
+                    {t('discordBotNotInGuildNote')}
+                  </p>
+                ) : null}
+              </div>
+            ) : null}
+
+            {botConfigured === false ? (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {t('discordBotNotConfiguredNote')}
+              </p>
+            ) : null}
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-3 border-t border-slate-200 dark:border-[#242e3d]">
+            {onDelete ? (
+              confirmingDelete ? (
+                <div className="w-full rounded-xl border border-red-200 bg-red-50/80 p-3 space-y-2.5 dark:border-red-900/60 dark:bg-red-950/30">
+                  <p className="text-xs font-medium text-red-800 dark:text-red-200">
+                    {t('deleteEventConfirmDesc')}
+                  </p>
+                  <div className="flex flex-wrap items-center justify-end gap-2">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={deleting}
+                      onClick={() => setConfirmingDelete(false)}
+                    >
+                      {t('cancelBtn')}
+                    </Button>
+                    <Button
+                      variant="danger"
+                      size="sm"
+                      busy={deleting}
+                      onClick={async () => {
+                        setDeleting(true);
+                        try {
+                          await onDelete();
+                        } finally {
+                          setDeleting(false);
+                        }
+                      }}
+                    >
+                      <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>{deleting ? t('deletingEventBtn') : t('confirmDeleteBtn')}</span>
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  disabled={saving}
+                  onClick={() => setConfirmingDelete(true)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                  <span>{t('deleteEventBtn')}</span>
+                </Button>
+              )
+            ) : (
+              <span />
+            )}
+
+            {!confirmingDelete ? (
+              <div className="flex items-center gap-2 ml-auto">
+                <Button variant="secondary" disabled={deleting} onClick={onClose}>
+                  {t('cancelBtn')}
+                </Button>
+                <Button type="submit" variant="primary" busy={saving} disabled={deleting}>
+                  {t('saveChangesBtn')}
+                </Button>
+              </div>
+            ) : null}
           </div>
         </form>
-      </div>
+      </Card>
     </div>
   );
 }

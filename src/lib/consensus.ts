@@ -1,4 +1,5 @@
 import {
+  SLOT_STEP_MIN,
   diffDays,
   formatDateSpan,
   formatDateWithDay,
@@ -16,6 +17,7 @@ import type {
   Lang,
   ParticipantDTO,
   RecurringRule,
+  UserBusyBlockDTO,
 } from './types';
 
 export interface CellParticipantInfo {
@@ -48,6 +50,19 @@ export function ruleCoversCell(mode: EventMode, rule: RecurringRule, dateStr: st
   return minute >= rule.startMin && minute < rule.endMin;
 }
 
+export function busyBlockCoversCell(
+  mode: EventMode,
+  block: UserBusyBlockDTO,
+  dateStr: string,
+  minute: number | null
+): boolean {
+  if (dateStr < block.dateStart || dateStr > block.dateEnd) return false;
+  if (mode === 'dateOnly') return true;
+  if (block.startMin === null || block.endMin === null) return true;
+  if (minute === null) return false;
+  return minute >= block.startMin && minute < block.endMin;
+}
+
 export function getParticipantCellInfo(
   mode: EventMode,
   p: ParticipantDTO,
@@ -60,6 +75,7 @@ export function getParticipantCellInfo(
   const isManual = p.manualBusy.includes(key);
   let activeRule: RecurringRule | null = null;
   let exceptedRule: RecurringRule | null = null;
+  let isAccountBusy = false;
   const reasons: string[] = [];
 
   if (isManual) reasons.push(busyLabel);
@@ -67,7 +83,7 @@ export function getParticipantCellInfo(
   for (const rule of p.recurringRules) {
     if (!rule.enabled) continue;
     if (ruleCoversCell(mode, rule, dateStr, minute)) {
-      if (rule.exceptions.includes(key)) {
+      if (rule.exceptions.includes(key) || rule.exceptions.includes(dateStr)) {
         if (!exceptedRule) exceptedRule = rule;
       } else {
         if (!activeRule) activeRule = rule;
@@ -76,7 +92,22 @@ export function getParticipantCellInfo(
     }
   }
 
-  const isBusy = isManual || activeRule !== null;
+  for (const block of p.accountBusyBlocks || []) {
+    if (busyBlockCoversCell(mode, block, dateStr, minute)) {
+      isAccountBusy = true;
+      const visibleLabel =
+        p.id === viewerId || block.isPublicLabel
+          ? block.label && block.label.trim()
+            ? block.label.trim()
+            : busyLabel
+          : busyLabel;
+      if (!reasons.includes(visibleLabel)) {
+        reasons.push(visibleLabel);
+      }
+    }
+  }
+
+  const isBusy = isManual || activeRule !== null || isAccountBusy;
   return { isBusy, isManual, activeRule, exceptedRule, reasons };
 }
 
@@ -144,17 +175,20 @@ export function summarizeManualRanges(
   }
   const dates = [...byDate.keys()].sort();
   for (const dateStr of dates) {
-    const mins = byDate.get(dateStr)!.sort((a, b) => a - b);
+    const mins = [...new Set(byDate.get(dateStr)!)].sort((a, b) => a - b);
+    const has15Diff = mins.some((m, idx) => idx > 0 && m - mins[idx - 1] === SLOT_STEP_MIN);
+    const has30Diff = mins.some((m, idx) => idx > 0 && m - mins[idx - 1] === 30);
+    const step = !has15Diff && has30Diff && mins.every((m) => m % 30 === 0) ? 30 : SLOT_STEP_MIN;
     let rStart = mins[0];
     let rPrev = mins[0];
     let rKeys = [`${dateStr}|${mins[0]}`];
     for (let i = 1; i < mins.length; i++) {
-      if (mins[i] - rPrev === 30) {
+      if (mins[i] - rPrev === step) {
         rPrev = mins[i];
         rKeys.push(`${dateStr}|${mins[i]}`);
       } else {
         results.push({
-          label: `${formatDateWithDay(dateStr, lang)} · ${formatMinutes(rStart)}–${formatMinutes(rPrev + 30)}`,
+          label: `${formatDateWithDay(dateStr, lang)} · ${formatMinutes(rStart)}–${formatMinutes(rPrev + step)}`,
           keys: rKeys,
         });
         rStart = mins[i];
@@ -163,7 +197,7 @@ export function summarizeManualRanges(
       }
     }
     results.push({
-      label: `${formatDateWithDay(dateStr, lang)} · ${formatMinutes(rStart)}–${formatMinutes(rPrev + 30)}`,
+      label: `${formatDateWithDay(dateStr, lang)} · ${formatMinutes(rStart)}–${formatMinutes(rPrev + step)}`,
       keys: rKeys,
     });
   }
@@ -184,34 +218,52 @@ export function summarizeRuleExceptions(
       keys: [d],
     }));
   }
+  const wholeDates = new Set<string>();
   const byDate = new Map<string, number[]>();
   for (const k of rule.exceptions) {
+    if (!k.includes('|')) {
+      wholeDates.add(k);
+      continue;
+    }
     const { dateStr, minute } = parseCellKey('timeSlot', k);
-    if (minute === null) continue;
+    if (minute === null || !Number.isFinite(minute)) continue;
     if (!byDate.has(dateStr)) byDate.set(dateStr, []);
     byDate.get(dateStr)!.push(minute);
   }
+  const allDates = [...new Set([...wholeDates, ...byDate.keys()])].sort();
   const out: { dateStr: string; label: string; keys: string[] }[] = [];
-  for (const dateStr of [...byDate.keys()].sort()) {
+  for (const dateStr of allDates) {
+    if (wholeDates.has(dateStr)) {
+      const slotKeys = (byDate.get(dateStr) || []).map((m) => `${dateStr}|${m}`);
+      out.push({
+        dateStr,
+        label: `${formatDateWithDay(dateStr, lang)} (${allTag})`,
+        keys: [dateStr, ...slotKeys],
+      });
+      continue;
+    }
     const mins = [...new Set(byDate.get(dateStr)!)].sort((a, b) => a - b);
     const keys = mins.map((m) => `${dateStr}|${m}`);
-    const expectedCount = Math.max(1, (rule.endMin - rule.startMin) / 30);
-    if (mins.length >= expectedCount && mins[0] === rule.startMin && mins[mins.length - 1] + 30 === rule.endMin) {
+    const has15Diff = mins.some((m, idx) => idx > 0 && m - mins[idx - 1] === SLOT_STEP_MIN);
+    const has30Diff = mins.some((m, idx) => idx > 0 && m - mins[idx - 1] === 30);
+    const step = !has15Diff && has30Diff && mins.every((m) => m % 30 === 0) ? 30 : SLOT_STEP_MIN;
+    const expectedCount = Math.max(1, Math.floor((rule.endMin - rule.startMin) / step));
+    if (mins.length >= expectedCount && mins[0] === rule.startMin && mins[mins.length - 1] + step === rule.endMin) {
       out.push({ dateStr, label: `${formatDateWithDay(dateStr, lang)} (${allTag})`, keys });
     } else {
       const spans: string[] = [];
       let s = mins[0];
       let p = mins[0];
       for (let i = 1; i < mins.length; i++) {
-        if (mins[i] - p === 30) {
+        if (mins[i] - p === step) {
           p = mins[i];
         } else {
-          spans.push(`${formatMinutes(s)}–${formatMinutes(p + 30)}`);
+          spans.push(`${formatMinutes(s)}–${formatMinutes(p + step)}`);
           s = mins[i];
           p = mins[i];
         }
       }
-      spans.push(`${formatMinutes(s)}–${formatMinutes(p + 30)}`);
+      spans.push(`${formatMinutes(s)}–${formatMinutes(p + step)}`);
       out.push({ dateStr, label: `${formatDateWithDay(dateStr, lang)} (${spans.join(', ')})`, keys });
     }
   }
@@ -235,7 +287,7 @@ export function computeConsensus(
 
   const slotMinutes: number[] = [];
   if (event.mode === 'timeSlot') {
-    for (let m = event.dayStartMin; m < event.dayEndMin; m += 30) {
+    for (let m = event.dayStartMin; m < event.dayEndMin; m += SLOT_STEP_MIN) {
       slotMinutes.push(m);
     }
   }
@@ -294,7 +346,10 @@ export function computeConsensus(
     if (units.length === 0) return;
 
     if (event.durationMode === 'fixed') {
-      const K = Math.max(1, event.durationValue);
+      const K =
+        event.mode === 'timeSlot'
+          ? Math.max(1, event.durationValue * (30 / SLOT_STEP_MIN))
+          : Math.max(1, event.durationValue);
       if (units.length < K) return;
       const validWindows: {
         startIdx: number;
@@ -413,12 +468,13 @@ export function computeConsensus(
           : t('subDays', { len, unit: len === 1 ? t('daySingular') : t('dayPlural') });
     } else {
       const sTime = formatMinutes(startMeta.minute ?? 0);
-      const eTime = formatMinutes((endMeta.minute ?? 0) + 30);
+      const eTime = formatMinutes((endMeta.minute ?? 0) + SLOT_STEP_MIN);
       title = `${formatDateWithDay(startMeta.dateStr, lang)} · ${sTime}–${eTime}`;
-      const hrs = (keys.length * 0.5).toFixed(1).replace(/\.0$/, '');
+      const hrs = (keys.length * (SLOT_STEP_MIN / 60)).toFixed(2).replace(/\.?0+$/, '');
+      const targetSlots = event.durationValue * (30 / SLOT_STEP_MIN);
       const targetHrs = (event.durationValue * 0.5).toFixed(1).replace(/\.0$/, '');
       subLabel =
-        event.durationMode === 'fixed' && keys.length > event.durationValue
+        event.durationMode === 'fixed' && keys.length > targetSlots
           ? t('subFitsHours', { hrs, target: targetHrs })
           : t('subHours', { hrs });
     }
@@ -428,7 +484,7 @@ export function computeConsensus(
       dateStart: startMeta.dateStr,
       dateEnd: endMeta.dateStr,
       startMin: startMeta.minute,
-      endMin: endMeta.minute !== null ? endMeta.minute + 30 : null,
+      endMin: endMeta.minute !== null ? endMeta.minute + SLOT_STEP_MIN : null,
       unitCount: keys.length,
       freeCount: m.freeCount,
       respondedCount: m.respondedCount,
@@ -502,11 +558,11 @@ export function validateEventDatesAndDuration(input: {
       return { ok: false, code: 'DURATION_EXCEEDS_RANGE', maxDays: totalDays };
     }
   } else {
-    if (input.dayEndMin <= input.dayStartMin) {
+    if (input.dayStartMin < 0 || input.dayEndMin > 1440 || input.dayEndMin <= input.dayStartMin) {
       return { ok: false, code: 'INVALID_DAILY_WINDOW' };
     }
-    const maxSlots = Math.max(1, Math.floor((input.dayEndMin - input.dayStartMin) / 30));
-    if (input.durationMode === 'fixed' && (input.durationValue < 1 || input.durationValue > maxSlots)) {
+    const maxHalfHours = Math.floor((input.dayEndMin - input.dayStartMin) / 30);
+    if (input.durationMode === 'fixed' && (input.durationValue < 1 || input.durationValue > maxHalfHours)) {
       return { ok: false, code: 'SLOT_DURATION_EXCEEDS_RANGE' };
     }
   }

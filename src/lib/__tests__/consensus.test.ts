@@ -23,6 +23,14 @@ describe('Consensus & Validation Logic', () => {
       id: 'ev1',
       hostParticipantId: 'alex',
       hostName: 'Alex',
+      hostUserId: null,
+      discordGuildId: null,
+      discordGuildName: null,
+      restrictToGuild: false,
+      discordChannelId: null,
+      discordAnnouncementMessageId: null,
+      discordScheduledEventId: null,
+      discordEventUrl: null,
       title: 'Kyoto Trip',
       mode: 'dateOnly',
       status: 'polling',
@@ -52,6 +60,8 @@ describe('Consensus & Validation Logic', () => {
         hasPin: false,
         manualBusy: ['2026-05-01'],
         recurringRules: [],
+        discordUserId: null,
+        avatarUrl: null,
         createdAt: 1,
       },
       {
@@ -75,6 +85,8 @@ describe('Consensus & Validation Logic', () => {
             exceptions: [],
           },
         ],
+        discordUserId: null,
+        avatarUrl: null,
         createdAt: 2,
       },
       {
@@ -87,6 +99,8 @@ describe('Consensus & Validation Logic', () => {
         hasPin: false,
         manualBusy: ['2026-05-03', '2026-05-04', '2026-05-05'],
         recurringRules: [],
+        discordUserId: null,
+        avatarUrl: null,
         createdAt: 3,
       },
     ];
@@ -106,6 +120,14 @@ describe('Consensus & Validation Logic', () => {
       id: 'ev2',
       hostParticipantId: 'alex',
       hostName: 'Alex',
+      hostUserId: null,
+      discordGuildId: null,
+      discordGuildName: null,
+      restrictToGuild: false,
+      discordChannelId: null,
+      discordAnnouncementMessageId: null,
+      discordScheduledEventId: null,
+      discordEventUrl: null,
       title: 'Game Night',
       mode: 'timeSlot',
       status: 'polling',
@@ -156,6 +178,8 @@ describe('Consensus & Validation Logic', () => {
             exceptions: expandSlotsRange('2026-05-12', 1080, 1200), // Free on Tue May 12
           },
         ],
+        discordUserId: null,
+        avatarUrl: null,
         createdAt: 1,
       },
     ];
@@ -193,24 +217,97 @@ describe('Consensus & Validation Logic', () => {
     expect(badDeadline.ok).toBe(false);
     expect(badDeadline.code).toBe('INVALID_DEADLINE');
   });
+
+  it('supports 15-min slots across 00:00-24:00 and whole-day routine date exclusions in timeSlot mode', () => {
+    const event: EventDTO = {
+      id: 'ev15',
+      hostParticipantId: 'alex',
+      hostName: 'Alex',
+      hostUserId: null,
+      discordGuildId: null,
+      discordGuildName: null,
+      restrictToGuild: false,
+      discordChannelId: null,
+      discordAnnouncementMessageId: null,
+      discordScheduledEventId: null,
+      discordEventUrl: null,
+      title: 'Midnight & Morning',
+      mode: 'timeSlot',
+      status: 'polling',
+      searchStart: '2026-05-11',
+      searchEnd: '2026-05-12',
+      dayStartMin: 0,
+      dayEndMin: 1440,
+      durationMode: 'fixed',
+      durationValue: 2, // 1 hour = 4 x 15-min slots
+      location: '',
+      description: '',
+      deadline: null,
+      viewModeOverride: null,
+      confirmed: null,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+
+    const participants: ParticipantDTO[] = [
+      {
+        id: 'alex',
+        eventId: 'ev15',
+        name: 'Alex',
+        color: '#3b82f6',
+        status: 'responded',
+        requiredByHost: true,
+        hasPin: false,
+        manualBusy: expandSlotsRange('2026-05-11', 0, 1440), // busy all day May 11
+        recurringRules: [
+          {
+            id: 'r-work',
+            label: 'Work',
+            days: [0, 1], // Mon May 11, Tue May 12
+            startMin: 0,
+            endMin: 1365, // 00:00 - 22:45
+            isPublicLabel: true,
+            enabled: true,
+            exceptions: ['2026-05-12'], // whole-day exclusion
+          },
+        ],
+        discordUserId: null,
+        avatarUrl: null,
+        createdAt: 1,
+      },
+    ];
+
+    const res = computeConsensus(event, participants, new Set(['alex']), 'en', t);
+    expect(res.matches).toHaveLength(1);
+    expect(res.matches[0].dateStart).toBe('2026-05-12');
+    expect(res.matches[0].startMin).toBe(0);
+    expect(res.matches[0].endMin).toBe(1440);
+    expect(res.matches[0].keys).toHaveLength(96);
+  });
 });
 
 describe('SQLite Persistence & Server-Side Privacy', () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'syncslot-test-'));
   const tempDb = path.join(tempDir, 'test.db');
   const prevUrl = process.env.NEXT_PUBLIC_SUPABASE_URL;
+  const prevSupabaseUrl = process.env.SUPABASE_URL;
   const prevServiceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const prevSecretKey = process.env.SUPABASE_SECRET_KEY;
 
   beforeAll(() => {
     delete process.env.NEXT_PUBLIC_SUPABASE_URL;
+    delete process.env.SUPABASE_URL;
     delete process.env.SUPABASE_SERVICE_ROLE_KEY;
+    delete process.env.SUPABASE_SECRET_KEY;
     process.env.EVENTS_DB_PATH = tempDb;
   });
 
   afterAll(() => {
     delete process.env.EVENTS_DB_PATH;
     if (prevUrl !== undefined) process.env.NEXT_PUBLIC_SUPABASE_URL = prevUrl;
+    if (prevSupabaseUrl !== undefined) process.env.SUPABASE_URL = prevSupabaseUrl;
     if (prevServiceKey !== undefined) process.env.SUPABASE_SERVICE_ROLE_KEY = prevServiceKey;
+    if (prevSecretKey !== undefined) process.env.SUPABASE_SECRET_KEY = prevSecretKey;
     try {
       fs.rmSync(tempDir, { recursive: true, force: true });
     } catch {

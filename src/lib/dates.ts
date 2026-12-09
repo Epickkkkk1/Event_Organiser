@@ -1,5 +1,10 @@
 import type { EventMode, Lang } from './types';
 
+export const HKT_TIMEZONE = 'Asia/Hong_Kong';
+export const HKT_OFFSET_MINUTES = 8 * 60;
+export const HKT_OFFSET_MS = HKT_OFFSET_MINUTES * 60 * 1000;
+export const SLOT_STEP_MIN = 15;
+
 export const MONTH_NAMES_EN = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export const MONTH_NAMES_ZH = ['1月', '2月', '3月', '4月', '5月', '6月', '7月', '8月', '9月', '10月', '11月', '12月'];
 export const DAY_NAMES_EN = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
@@ -22,6 +27,10 @@ export function getCompactDayNames(lang: Lang): string[] {
 export function parseDateMs(dateStr: string): number {
   const [y, m, d] = dateStr.split('-').map(Number);
   return Date.UTC(y, m - 1, d);
+}
+
+export function parseHktDateTimeMs(dateStr: string, minOfDay = 0): number {
+  return parseDateMs(dateStr) + minOfDay * 60_000 - HKT_OFFSET_MS;
 }
 
 export function formatDateStr(ms: number): string {
@@ -106,9 +115,14 @@ export function formatDeadline(dtStr: string, lang: Lang): string {
   return `${formatShortDate(dPart, lang, true)} ${tPart || '23:59'}`;
 }
 
-export function expandSlotsRange(dateStr: string, startMin: number, endMin: number): string[] {
+export function expandSlotsRange(
+  dateStr: string,
+  startMin: number,
+  endMin: number,
+  step = SLOT_STEP_MIN
+): string[] {
   const out: string[] = [];
-  for (let m = startMin; m < endMin; m += 30) {
+  for (let m = startMin; m < endMin; m += step) {
     out.push(`${dateStr}|${m}`);
   }
   return out;
@@ -124,10 +138,6 @@ export function parseCellKey(mode: EventMode, key: string): { dateStr: string; m
   return { dateStr, minute: Number(minStr) };
 }
 
-export function getTodayDateStr(): string {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
+export function getTodayDateStr(nowMs = Date.now()): string {
+  return formatDateStr(nowMs + HKT_OFFSET_MS);
 }
