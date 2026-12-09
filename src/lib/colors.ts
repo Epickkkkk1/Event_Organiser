@@ -40,3 +40,40 @@ export function pickNextUnusedColor(usedColors: string[]): string {
   }
   return PRESET_COLORS[usedColors.length % PRESET_COLORS.length];
 }
+
+function stableHash(str: string): number {
+  let hash = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 16777619);
+  }
+  return hash >>> 0;
+}
+
+/**
+ * Pick the least-used preset color among shared-server peers,
+ * tie-broken deterministically by userId.
+ */
+export function assignInitialAccountColor(userId: string, peerColors: string[]): string {
+  const counts = new Map<string, number>();
+  for (const preset of PRESET_COLORS) {
+    counts.set(preset.toLowerCase(), 0);
+  }
+  for (const raw of peerColors) {
+    const norm = normalizeHexColor(raw);
+    if (counts.has(norm)) {
+      counts.set(norm, (counts.get(norm) ?? 0) + 1);
+    }
+  }
+
+  let minCount = Infinity;
+  for (const c of counts.values()) {
+    if (c < minCount) minCount = c;
+  }
+
+  const candidates = PRESET_COLORS.filter(
+    (c) => (counts.get(c.toLowerCase()) ?? 0) === minCount
+  );
+  if (candidates.length === 0) return PRESET_COLORS[0];
+  return candidates[stableHash(userId) % candidates.length];
+}

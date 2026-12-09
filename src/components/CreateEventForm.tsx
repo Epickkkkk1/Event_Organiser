@@ -1,11 +1,11 @@
 'use client';
 
 import { Hash, Lock, Plus, Send, Server } from 'lucide-react';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
-import { ColorPicker } from './ColorPicker';
 import { DatePicker, DateTimePicker } from './DatePicker';
 import { SignInGate } from '@/components/SignInGate';
 import { UserAvatar } from '@/components/UserAvatar';
@@ -39,8 +39,7 @@ export function CreateEventForm() {
   const today = getTodayDateStr();
   const mode = 'timeSlot' as const;
   const [title, setTitle] = useState('');
-  const [hostColor, setHostColor] = useState<string>(PRESET_COLORS[0]);
-  const [colorInitialized, setColorInitialized] = useState(false);
+  const hostColor = user?.defaultColor || PRESET_COLORS[0];
   const [discordGuildId, setDiscordGuildId] = useState('');
   const [restrictToGuild, setRestrictToGuild] = useState(false);
   const [discordChannelId, setDiscordChannelId] = useState('');
@@ -58,13 +57,6 @@ export function CreateEventForm() {
   const [deadline, setDeadline] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
-
-  useEffect(() => {
-    if (user?.defaultColor && !colorInitialized) {
-      setHostColor(user.defaultColor);
-      setColorInitialized(true);
-    }
-  }, [user?.defaultColor, colorInitialized]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -190,7 +182,6 @@ export function CreateEventForm() {
         body: JSON.stringify({
           title,
           hostName: hostDisplayName,
-          hostColor,
           mode,
           searchStart,
           searchEnd,
@@ -318,12 +309,22 @@ export function CreateEventForm() {
                   </div>
                   <Badge tone="brand">{t('hostTag')}</Badge>
                 </Card>
+                <div className="flex items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-400">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      className="h-2.5 w-2.5 rounded-full border border-black/15 dark:border-white/20 shrink-0"
+                      style={{ backgroundColor: hostColor }}
+                    />
+                    <span>{t('accountColorLabel')}</span>
+                  </span>
+                  <Link
+                    href="/account"
+                    className="font-medium text-brand-700 hover:underline dark:text-teal-400"
+                  >
+                    {t('changeColorInAccount')}
+                  </Link>
+                </div>
               </div>
-            </div>
-
-            <div className="space-y-2">
-              <span className={LABEL_CLASS}>{t('chooseColorLabel')}</span>
-              <ColorPicker value={hostColor} onChange={setHostColor} />
             </div>
 
             <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3.5 dark:border-[#242e3d] dark:bg-[#131922]">

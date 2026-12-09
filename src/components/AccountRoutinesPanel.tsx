@@ -71,6 +71,7 @@ export function AccountRoutinesPanel({
   const [loadingRoutines, setLoadingRoutines] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatus>('idle');
+  const [syncErrorDetail, setSyncErrorDetail] = useState('');
 
   const [newDraft, setNewDraft] = useState<RoutineDraft>(DEFAULT_DRAFT);
   const [addError, setAddError] = useState('');
@@ -118,6 +119,7 @@ export function AccountRoutinesPanel({
     const prev = routines;
     setRoutines(next);
     setSyncStatus('saving');
+    setSyncErrorDetail('');
     try {
       const res = await fetch('/api/me/routines', {
         method: 'PUT',
@@ -137,7 +139,17 @@ export function AccountRoutinesPanel({
         }),
       });
       if (!res.ok) {
+        let errDetail = '';
+        try {
+          const errBody = (await res.json()) as { error?: unknown; message?: unknown };
+          if (errBody?.error === 'SCHEMA_MISSING_COLUMN' && typeof errBody.message === 'string') {
+            errDetail = errBody.message;
+          }
+        } catch {
+          // ignore non-JSON error bodies
+        }
         setRoutines(prev);
+        setSyncErrorDetail(errDetail);
         setSyncStatus('error');
         return false;
       }
@@ -313,7 +325,9 @@ export function AccountRoutinesPanel({
         }
         bodyClassName="space-y-5"
       >
-        {syncStatus === 'error' ? <Alert kind="error">{t('syncErrorStatus')}</Alert> : null}
+        {syncStatus === 'error' ? (
+          <Alert kind="error">{syncErrorDetail || t('syncErrorStatus')}</Alert>
+        ) : null}
 
         {loadError ? (
           <Alert

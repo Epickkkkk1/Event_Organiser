@@ -1,9 +1,11 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { parseUserGuildsJson } from './auth';
+import { ServiceError } from './errors';
 import type {
   EventRepository,
   EventRow,
   ParticipantRow,
+  PollingParticipantRules,
   RuleRow,
   UserBusyBlockRow,
   UserRoutineRow,
@@ -80,6 +82,7 @@ function normalizeRuleRow(row: Record<string, unknown>): RuleRow {
     end_min: Number(row.end_min),
     is_public_label: Number(row.is_public_label),
     enabled: Number(row.enabled),
+    exceptions_json: typeof row.exceptions_json === 'string' ? row.exceptions_json : '[]',
     created_at: Number(row.created_at),
   };
 }
@@ -412,6 +415,34 @@ const supabaseRepo: EventRepository = {
     if (error) throw new Error(`Supabase updateUserDefaultColor failed: ${error.message}`);
   },
 
+  async updateParticipantColorByDiscordUser(discordUserId, color, updatedAt) {
+    const sb = getAdminClient();
+    const ts = updatedAt ?? Date.now();
+    const { data, error } = await sb
+      .from('participants')
+      .update({ color })
+      .eq('discord_user_id', discordUserId)
+      .select('event_id');
+    if (error) {
+      throw new Error(`Supabase updateParticipantColorByDiscordUser failed: ${error.message}`);
+    }
+    const eventIds = [
+      ...new Set(
+        (data || [])
+          .map((row) => (row as { event_id?: unknown }).event_id)
+          .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      ),
+    ];
+    if (eventIds.length > 0) {
+      const { error: evErr } = await sb
+        .from('events')
+        .update({ updated_at: ts })
+        .in('id', eventIds);
+      if (evErr) throw new Error(`Supabase touch events failed: ${evErr.message}`);
+    }
+    return eventIds;
+  },
+
   async getUserRoutines(userId) {
     const sb = getAdminClient();
     const { data, error } = await sb
@@ -437,6 +468,21 @@ const supabaseRepo: EventRepository = {
 
   async replaceUserRoutines(userId, routines) {
     const sb = getAdminClient();
+    const { error: schemaErr } = await sb
+      .from('user_routines')
+      .select('exceptions_json')
+      .limit(1);
+    if (schemaErr && /exceptions_json/i.test(schemaErr.message)) {
+      throw new ServiceError(
+        500,
+        'SCHEMA_MISSING_COLUMN',
+        'Database schema is missing user_routines.exceptions_json. Run supabase/schema.sql in the Supabase SQL Editor.'
+      );
+    }
+    if (schemaErr) {
+      throw new Error(`Supabase user_routines schema check failed: ${schemaErr.message}`);
+    }
+
     const { error: delErr } = await sb.from('user_routines').delete().eq('user_id', userId);
     if (delErr) throw new Error(`Supabase delete user_routines failed: ${delErr.message}`);
 
@@ -448,16 +494,125 @@ const supabaseRepo: EventRepository = {
       }));
       const { error: insErr } = await sb.from('user_routines').insert(normalized);
       if (insErr && /exceptions_json/i.test(insErr.message)) {
-        console.warn('Supabase user_routines.exceptions_json column missing; run supabase/schema.sql');
-        const fallbackRows = normalized.map(({ exceptions_json: _ignored, ...rest }) => rest);
-        const retry = await sb.from('user_routines').insert(fallbackRows);
-        if (retry.error) throw new Error(`Supabase insert user_routines failed: ${retry.error.message}`);
-      } else if (insErr) {
+        throw new ServiceError(
+          500,
+          'SCHEMA_MISSING_COLUMN',
+          'Database schema is missing user_routines.exceptions_json. Run supabase/schema.sql in the Supabase SQL Editor.'
+        );
+      }
+      if (insErr) {
         throw new Error(`Supabase insert user_routines failed: ${insErr.message}`);
       }
     }
 
     return supabaseRepo.getUserRoutines(userId);
+  },
+
+  async getPollingParticipantRulesByDiscordUser(discordUserId) {
+    const sb = getAdminClient();
+    const { data: partRows, error: partErr } = await sb
+      .from('participants')
+      .select('id, event_id')
+      .eq('discord_user_id', discordUserId);
+    if (partErr) {
+      throw new Error(`Supabase getPollingParticipantRules participants failed: ${partErr.message}`);
+    }
+    if (!partRows || partRows.length === 0) return [];
+
+    const eventIds = [
+      ...new Set(partRows.map((p) => p.event_id as string).filter(Boolean)),
+    ];
+    if (eventIds.length === 0) return [];
+
+    const { data: eventRows, error: evErr } = await sb
+      .from('events')
+      .select('id, mode, day_start_min, day_end_min')
+      .in('id', eventIds)
+      .eq('status', 'polling');
+    if (evErr) {
+      throw new Error(`Supabase getPollingParticipantRules events failed: ${evErr.message}`);
+    }
+    if (!eventRows || eventRows.length === 0) return [];
+
+    const pollingEvents = new Map<
+      string,
+      { mode: EventRow['mode']; dayStartMin: number; dayEndMin: number }
+    >();
+    for (const ev of eventRows) {
+      pollingEvents.set(ev.id as string, {
+        mode: ev.mode as EventRow['mode'],
+        dayStartMin: Number(ev.day_start_min),
+        dayEndMin: Number(ev.day_end_min),
+      });
+    }
+
+    const pollingParticipants = partRows.filter((p) =>
+      pollingEvents.has(p.event_id as string)
+    );
+    if (pollingParticipants.length === 0) return [];
+
+    const participantIds = [
+      ...new Set(pollingParticipants.map((p) => p.id as string).filter(Boolean)),
+    ];
+    const { data: ruleRows, error: ruleErr } = await sb
+      .from('recurring_rules')
+      .select('*')
+      .in('participant_id', participantIds)
+      .order('created_at', { ascending: true });
+    if (ruleErr) {
+      throw new Error(`Supabase getPollingParticipantRules rules failed: ${ruleErr.message}`);
+    }
+
+    const rulesByParticipant = new Map<string, RuleRow[]>();
+    for (const raw of ruleRows || []) {
+      const rule = normalizeRuleRow(raw as Record<string, unknown>);
+      const bucket = rulesByParticipant.get(rule.participant_id) || [];
+      bucket.push(rule);
+      rulesByParticipant.set(rule.participant_id, bucket);
+    }
+
+    const results: PollingParticipantRules[] = [];
+    for (const p of pollingParticipants) {
+      const ev = pollingEvents.get(p.event_id as string);
+      if (!ev) continue;
+      results.push({
+        eventId: p.event_id as string,
+        eventMode: ev.mode,
+        dayStartMin: ev.dayStartMin,
+        dayEndMin: ev.dayEndMin,
+        participantId: p.id as string,
+        rules: rulesByParticipant.get(p.id as string) || [],
+      });
+    }
+    return results;
+  },
+
+  async updateRuleExceptions(updates, eventIds, updatedAt) {
+    if (updates.length === 0) return;
+    const sb = getAdminClient();
+    await Promise.all(
+      updates.map(async (u) => {
+        const { error } = await sb
+          .from('recurring_rules')
+          .update({ exceptions_json: u.exceptionsJson })
+          .eq('id', u.ruleId);
+        if (error) {
+          throw new Error(`Supabase updateRuleExceptions failed: ${error.message}`);
+        }
+      })
+    );
+    const uniqueEventIds = [
+      ...new Set(eventIds.filter((id) => typeof id === 'string' && id.length > 0)),
+    ];
+    if (uniqueEventIds.length > 0) {
+      const { error: evErr } = await sb
+        .from('events')
+        .update({ updated_at: updatedAt })
+        .in('id', uniqueEventIds);
+      if (evErr) {
+        throw new Error(`Supabase touch polling events failed: ${evErr.message}`);
+      }
+    }
   },
 
   async getUserBusyBlocks(userId) {

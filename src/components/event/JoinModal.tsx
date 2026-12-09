@@ -1,49 +1,31 @@
 'use client';
 
 import { X } from 'lucide-react';
+import Link from 'next/link';
 import { useEffect, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
-import { ColorPicker } from '@/components/ColorPicker';
 import { SignInGate } from '@/components/SignInGate';
 import { UserAvatar } from '@/components/UserAvatar';
 import { Badge, Button, Card } from '@/components/ui';
-import { pickNextUnusedColor } from '@/lib/colors';
-import type { ParticipantDTO } from '@/lib/types';
+import { PRESET_COLORS } from '@/lib/colors';
 
 interface JoinModalProps {
   eventId: string;
-  participants: ParticipantDTO[];
   onClose: () => void;
-  onJoin: (color: string, applySavedRoutines: boolean) => Promise<void>;
+  onJoin: (applySavedRoutines: boolean) => Promise<void>;
 }
 
 export function JoinModal({
   eventId,
-  participants,
   onClose,
   onJoin,
 }: JoinModalProps) {
   const { t } = useAppPreferences();
   const { user, loading: authLoading } = useAuth();
-  const usedColors = participants.map((p) => p.color);
-  const [color, setColor] = useState(() => pickNextUnusedColor(usedColors));
+  const accountColor = user?.defaultColor || PRESET_COLORS[0];
   const [applySavedRoutines, setApplySavedRoutines] = useState(true);
   const [submitting, setSubmitting] = useState(false);
-
-  useEffect(() => {
-    if (
-      user?.defaultColor &&
-      !usedColors.some((c) => c.toLowerCase() === user.defaultColor!.toLowerCase())
-    ) {
-      setColor(user.defaultColor);
-    } else if (user?.defaultColor && usedColors.length === 0) {
-      setColor(user.defaultColor);
-    } else {
-      setColor(pickNextUnusedColor(usedColors));
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user?.id, user?.defaultColor]);
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -57,7 +39,7 @@ export function JoinModal({
     e.preventDefault();
     if (!user) return;
     setSubmitting(true);
-    await onJoin(color, applySavedRoutines);
+    await onJoin(applySavedRoutines);
     setSubmitting(false);
   };
 
@@ -102,35 +84,47 @@ export function JoinModal({
             </p>
 
             {user ? (
-              <div className="flex items-center justify-between gap-3 rounded-xl border border-slate-200 bg-slate-50/80 p-3 dark:border-[#242e3d] dark:bg-[#131922]">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <UserAvatar
-                    avatarUrl={user.avatarUrl}
-                    name={displayName}
-                    color={color}
-                    size="md"
-                  />
-                  <div className="min-w-0">
-                    <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
-                      {displayName}
-                    </div>
-                    <div className="truncate text-xs text-slate-500 dark:text-slate-400">
-                      @{user.username}
+              <div className="rounded-xl border border-slate-200 bg-slate-50/80 p-3 space-y-2.5 dark:border-[#242e3d] dark:bg-[#131922]">
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <UserAvatar
+                      avatarUrl={user.avatarUrl}
+                      name={displayName}
+                      color={accountColor}
+                      size="md"
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-semibold text-slate-900 dark:text-slate-100">
+                        {displayName}
+                      </div>
+                      <div className="truncate text-xs text-slate-500 dark:text-slate-400">
+                        @{user.username}
+                      </div>
                     </div>
                   </div>
+                  <Badge tone="brand">Discord</Badge>
                 </div>
-                <Badge tone="brand">Discord</Badge>
+
+                <div className="flex items-center justify-between gap-2 border-t border-slate-200/80 pt-2 text-xs dark:border-[#242e3d]">
+                  <span className="inline-flex items-center gap-1.5 text-slate-600 dark:text-slate-300">
+                    <span
+                      className="h-3 w-3 rounded-full border border-black/15 dark:border-white/20 shrink-0"
+                      style={{ backgroundColor: accountColor }}
+                    />
+                    <span>{t('accountColorLabel')}</span>
+                  </span>
+                  <Link
+                    href="/account"
+                    onClick={onClose}
+                    className="font-medium text-brand-700 hover:underline dark:text-teal-400"
+                  >
+                    {t('changeColorInAccount')}
+                  </Link>
+                </div>
               </div>
             ) : null}
 
             <form onSubmit={handleSubmit} className="space-y-3.5 text-xs">
-              <div className="space-y-1.5">
-                <span className="block font-medium text-slate-800 dark:text-slate-200">
-                  {t('chooseColorLabel')}
-                </span>
-                <ColorPicker value={color} onChange={setColor} />
-              </div>
-
               <label className="flex items-start gap-2.5 rounded-xl border border-slate-200 bg-slate-50/60 p-3 text-xs text-slate-700 dark:border-[#242e3d] dark:bg-[#131922] dark:text-slate-300 cursor-pointer select-none">
                 <input
                   type="checkbox"

@@ -1,8 +1,10 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import type { SupabaseClient } from '@supabase/supabase-js';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
+import { PRESET_COLORS, assignInitialAccountColor } from '@/lib/colors';
 import {
   SESSION_COOKIE_NAME,
   createSessionCookieValue,
@@ -13,8 +15,10 @@ import {
   parseSessionCookieValue,
 } from '@/lib/server/auth';
 import { getDb } from '@/lib/server/db';
+import { ServiceError } from '@/lib/server/errors';
 import { isSupabaseConfigured } from '@/lib/server/eventService';
 import { getSqliteRepo } from '@/lib/server/sqliteRepo';
+import { getSupabaseRepo } from '@/lib/server/supabaseRepo';
 
 describe('Auth Session & Config Helpers', () => {
   const origEnv = { ...process.env };
@@ -426,5 +430,242 @@ describe('SQLite Migration & Auth Repository Methods', () => {
     );
     const blocks = await repo.getUserBusyBlocks('du-1');
     expect(blocks.map((b) => b.id)).toEqual(['evsync:ev1:2026-12-10:540:615', 'manual-keep']);
+
+    // assignInitialAccountColor avoids already-used peer colors and is deterministic per userId
+    const usedByPeers = PRESET_COLORS.slice(0, PRESET_COLORS.length - 1);
+    const lastUnused = PRESET_COLORS[PRESET_COLORS.length - 1];
+    expect(assignInitialAccountColor('du-new-1', [...usedByPeers])).toBe(lastUnused);
+    const cA = assignInitialAccountColor('du-tie-1', ['#3b82f6', '#10b981']);
+    const cB = assignInitialAccountColor('du-tie-1', ['#3b82f6', '#10b981']);
+    expect(cA).toBe(cB);
+    expect(cA).not.toBe('#3b82f6');
+    expect(cA).not.toBe('#10b981');
+
+    // updateParticipantColorByDiscordUser updates participant colors across both polling & confirmed events
+    await repo.insertEventAndHost(
+      {
+        id: 'ev-confirmed-color',
+        host_token_hash: 'hc',
+        host_participant_id: 'p-host-c',
+        host_user_id: 'du-other',
+        discord_guild_id: 'guild-42',
+        discord_guild_name: 'Squad',
+        restrict_to_guild: 1,
+        discord_channel_id: null,
+        discord_announcement_message_id: null,
+        discord_scheduled_event_id: null,
+        discord_event_url: null,
+        title: 'Confirmed Color Event',
+        mode: 'dateOnly',
+        status: 'confirmed',
+        search_start: '2026-06-01',
+        search_end: '2026-06-05',
+        day_start_min: 540,
+        day_end_min: 1320,
+        duration_mode: 'fixed',
+        duration_value: 1,
+        location: '',
+        description: '',
+        deadline: null,
+        view_mode_override: null,
+        confirmed_json: JSON.stringify({
+          dateStart: '2026-06-02',
+          dateEnd: '2026-06-02',
+          startMin: null,
+          endMin: null,
+          keys: ['2026-06-02'],
+          freeCount: 2,
+          respondedCount: 2,
+          busyNames: [],
+        }),
+        created_at: 40,
+        updated_at: 400,
+      },
+      {
+        id: 'p-host-c',
+        event_id: 'ev-confirmed-color',
+        name: 'Bob',
+        color: '#10b981',
+        status: 'responded',
+        required_by_host: 1,
+        pin_hash: null,
+        edit_tokens_json: '[]',
+        manual_busy_json: '[]',
+        discord_user_id: 'du-other',
+        avatar_url: null,
+        created_at: 40,
+      }
+    );
+    await repo.insertParticipant({
+      id: 'p-du1-confirmed',
+      event_id: 'ev-confirmed-color',
+      name: 'Alice',
+      color: '#3b82f6',
+      status: 'responded',
+      required_by_host: 0,
+      pin_hash: null,
+      edit_tokens_json: '[]',
+      manual_busy_json: '[]',
+      discord_user_id: 'du-1',
+      avatar_url: null,
+      created_at: 41,
+    });
+
+    const affected = await repo.updateParticipantColorByDiscordUser('du-1', '#22d3ee', 999);
+    expect(affected.sort()).toEqual(['ev-confirmed-color', 'ev-hosted']);
+    expect((await repo.getParticipantByDiscordUser('ev-hosted', 'du-1'))?.color).toBe('#22d3ee');
+    expect((await repo.getParticipantByDiscordUser('ev-confirmed-color', 'du-1'))?.color).toBe('#22d3ee');
+    expect((await repo.getParticipantByDiscordUser('ev-confirmed-color', 'du-other'))?.color).toBe('#10b981');
+  });
+});
+
+describe('SupabaseRepo Fail-Loud Routine Exceptions', () => {
+  async function withMockSupabase(
+    client: SupabaseClient,
+    fn: () => Promise<void>
+  ): Promise<void> {
+    const origUrl = process.env.SUPABASE_URL;
+    const origSecret = process.env.SUPABASE_SECRET_KEY;
+    const origAdmin = globalThis.__supabaseAdmin;
+    const origAdminKey = globalThis.__supabaseAdminKey;
+
+    const testUrl = 'https://mock-supabase.test';
+    const testSecret = 'mock-secret-key';
+    process.env.SUPABASE_URL = testUrl;
+    process.env.SUPABASE_SECRET_KEY = testSecret;
+    globalThis.__supabaseAdminKey = `${testUrl}|${testSecret}`;
+    globalThis.__supabaseAdmin = client;
+
+    try {
+      await fn();
+    } finally {
+      globalThis.__supabaseAdmin = origAdmin;
+      globalThis.__supabaseAdminKey = origAdminKey;
+      if (origUrl === undefined) delete process.env.SUPABASE_URL;
+      else process.env.SUPABASE_URL = origUrl;
+      if (origSecret === undefined) delete process.env.SUPABASE_SECRET_KEY;
+      else process.env.SUPABASE_SECRET_KEY = origSecret;
+    }
+  }
+
+  function createFakeSupabaseClient(opts: {
+    preflightError?: { message: string } | null;
+    insertErrors?: Array<{ message: string } | null>;
+    selectRows?: Record<string, unknown>[];
+  }) {
+    let deleteCalls = 0;
+    const insertPayloads: unknown[] = [];
+
+    const client = {
+      from(table: string) {
+        if (table !== 'user_routines') {
+          throw new Error(`Unexpected table: ${table}`);
+        }
+        return {
+          select(columns: string) {
+            if (columns === 'exceptions_json') {
+              return {
+                limit: async () => ({ data: [], error: opts.preflightError ?? null }),
+              };
+            }
+            return {
+              eq() {
+                return {
+                  order: async () => ({
+                    data: opts.selectRows ?? [],
+                    error: null,
+                  }),
+                };
+              },
+            };
+          },
+          delete() {
+            deleteCalls += 1;
+            return {
+              eq: async () => ({ error: null }),
+            };
+          },
+          insert: async (payload: unknown) => {
+            insertPayloads.push(payload);
+            const idx = insertPayloads.length - 1;
+            const err = opts.insertErrors ? opts.insertErrors[idx] ?? null : null;
+            return { error: err };
+          },
+        };
+      },
+    } as unknown as SupabaseClient;
+
+    return {
+      client,
+      getDeleteCalls: () => deleteCalls,
+      getInsertPayloads: () => insertPayloads,
+    };
+  }
+
+  const sampleRoutine = {
+    id: 'ur-sb-1',
+    user_id: 'u-sb-1',
+    label: 'Work',
+    days_json: '[0,1,2]',
+    start_min: 540,
+    end_min: 1080,
+    is_public_label: 1,
+    enabled: 1,
+    exceptions_json: '["2026-12-25"]',
+    created_at: 1000,
+  };
+
+  it('aborts with SCHEMA_MISSING_COLUMN before deleting if pre-flight schema check fails', async () => {
+    const fake = createFakeSupabaseClient({
+      preflightError: { message: 'column user_routines.exceptions_json does not exist' },
+    });
+
+    await withMockSupabase(fake.client, async () => {
+      await expect(
+        getSupabaseRepo().replaceUserRoutines('u-sb-1', [sampleRoutine])
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof ServiceError && err.status === 500 && err.code === 'SCHEMA_MISSING_COLUMN'
+      );
+      expect(fake.getDeleteCalls()).toBe(0);
+      expect(fake.getInsertPayloads()).toHaveLength(0);
+    });
+  });
+
+  it('rejects with SCHEMA_MISSING_COLUMN on insert failure without retrying stripped rows', async () => {
+    const fake = createFakeSupabaseClient({
+      preflightError: null,
+      insertErrors: [
+        { message: "Could not find the 'exceptions_json' column of 'user_routines' in the schema cache" },
+      ],
+    });
+
+    await withMockSupabase(fake.client, async () => {
+      await expect(
+        getSupabaseRepo().replaceUserRoutines('u-sb-1', [sampleRoutine])
+      ).rejects.toSatisfy(
+        (err: unknown) => err instanceof ServiceError && err.status === 500 && err.code === 'SCHEMA_MISSING_COLUMN'
+      );
+      expect(fake.getDeleteCalls()).toBe(1);
+      expect(fake.getInsertPayloads()).toHaveLength(1);
+    });
+  });
+
+  it('persists and returns exceptions_json verbatim when schema column exists', async () => {
+    const fake = createFakeSupabaseClient({
+      preflightError: null,
+      insertErrors: [null],
+      selectRows: [sampleRoutine],
+    });
+
+    await withMockSupabase(fake.client, async () => {
+      const saved = await getSupabaseRepo().replaceUserRoutines('u-sb-1', [sampleRoutine]);
+      expect(fake.getDeleteCalls()).toBe(1);
+      expect(fake.getInsertPayloads()).toHaveLength(1);
+      expect((fake.getInsertPayloads()[0] as Array<Record<string, unknown>>)[0].exceptions_json).toBe(
+        '["2026-12-25"]'
+      );
+      expect(saved).toHaveLength(1);
+      expect(saved[0].exceptions_json).toBe('["2026-12-25"]');
+    });
   });
 });

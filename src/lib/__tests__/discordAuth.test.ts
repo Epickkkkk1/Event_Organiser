@@ -25,6 +25,7 @@ import {
 } from '@/app/api/me/busy-blocks/route';
 import { GET as routinesGet, PUT as routinesPut } from '@/app/api/me/routines/route';
 import { computeConsensus, getUnitBusyDetails } from '@/lib/consensus';
+import { PRESET_COLORS } from '@/lib/colors';
 import {
   OAUTH_STATE_COOKIE_NAME,
   SESSION_COOKIE_NAME,
@@ -1352,5 +1353,502 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
           b.source === 'confirmedEvent' && b.eventId === evXId
       )
     ).toBe(true);
+  });
+
+  it('auto-assigns Account Color on Discord login, backfills null users, ignores submitted color overrides, and propagates updates across all events', async () => {
+    const repo = await getRepo();
+    const peerColor = PRESET_COLORS[0];
+    await repo.upsertUser({
+      id: 'peer-guild-member',
+      username: 'peer1',
+      global_name: 'Peer One',
+      avatar_url: null,
+      default_color: peerColor,
+      guilds_json: JSON.stringify([{ id: 'guild-color-test', name: 'Color Guild', icon: null, permissions: '0' }]),
+      updated_at: Date.now(),
+    });
+
+    // 1. Discord OAuth login assigns a non-null default_color avoiding shared-guild peers
+    process.env.DISCORD_CLIENT_ID = 'client-color';
+    process.env.DISCORD_CLIENT_SECRET = 'secret-color';
+    process.env.DISCORD_REDIRECT_URI = 'http://localhost:3000/api/auth/discord/callback';
+    delete process.env.DISCORD_ALLOWED_GUILD_IDS;
+
+    const startRes = await discordStartGet(new Request('http://localhost:3000/api/auth/discord?next=/'));
+    const oauthState = new URL(startRes.headers.get('location')!).searchParams.get('state')!;
+    const oauthStateCookie = extractCookiePair(startRes, OAUTH_STATE_COOKIE_NAME)!;
+
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://discord.com/api/oauth2/token') {
+        return new Response(JSON.stringify({ access_token: 'tok-color' }), { status: 200 });
+      }
+      if (url === 'https://discord.com/api/users/@me') {
+        return new Response(
+          JSON.stringify({
+            id: 'discord-color-user',
+            username: 'color_user',
+            global_name: 'Color User',
+            avatar: null,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === 'https://discord.com/api/users/@me/guilds') {
+        return new Response(
+          JSON.stringify([{ id: 'guild-color-test', name: 'Color Guild', icon: null, permissions: '8' }]),
+          { status: 200 }
+        );
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as typeof fetch;
+
+    let userCookie = '';
+    let assignedColor = '';
+    try {
+      const cbRes = await discordCallbackGet(
+        new Request(`http://localhost:3000/api/auth/discord/callback?code=c1&state=${oauthState}`, {
+          headers: { cookie: oauthStateCookie },
+        })
+      );
+      expect(cbRes.status).toBe(307);
+      userCookie = extractCookiePair(cbRes, SESSION_COOKIE_NAME)!;
+      expect(userCookie).toBeTruthy();
+
+      const meRes = await authMeGet(
+        new Request('http://localhost:3000/api/auth/me', { headers: { cookie: userCookie } })
+      );
+      expect(meRes.status).toBe(200);
+      const meJson = await meRes.json();
+      assignedColor = meJson.user.defaultColor;
+      expect(assignedColor).toMatch(/^#[0-9a-f]{6}$/);
+      expect(assignedColor).not.toBe(peerColor);
+
+      // Re-login preserves existing custom default_color
+      await authMePatch(
+        jsonRequest('http://localhost:3000/api/auth/me', 'PATCH', { defaultColor: '#f43f5e' }, userCookie)
+      );
+      const start2 = await discordStartGet(new Request('http://localhost:3000/api/auth/discord?next=/'));
+      const state2 = new URL(start2.headers.get('location')!).searchParams.get('state')!;
+      const cookie2 = extractCookiePair(start2, OAUTH_STATE_COOKIE_NAME)!;
+      await discordCallbackGet(
+        new Request(`http://localhost:3000/api/auth/discord/callback?code=c2&state=${state2}`, {
+          headers: { cookie: cookie2 },
+        })
+      );
+      const meAfterRelogin = await (
+        await authMeGet(new Request('http://localhost:3000/api/auth/me', { headers: { cookie: userCookie } }))
+      ).json();
+      expect(meAfterRelogin.user.defaultColor).toBe('#f43f5e');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+
+    // 2. GET /api/auth/me backfills an existing user whose default_color is null
+    await repo.upsertUser({
+      id: 'legacy-null-color-user',
+      username: 'legacy_null',
+      global_name: 'Legacy Null',
+      avatar_url: null,
+      default_color: null,
+      guilds_json: JSON.stringify([{ id: 'guild-color-test', name: 'Color Guild', icon: null, permissions: '0' }]),
+      updated_at: Date.now(),
+    });
+    const legacySession = createSessionCookieValue({ userId: 'legacy-null-color-user', guilds: [] });
+    const legacyMeRes = await authMeGet(
+      new Request('http://localhost:3000/api/auth/me', {
+        headers: { cookie: `${SESSION_COOKIE_NAME}=${encodeURIComponent(legacySession)}` },
+      })
+    );
+    expect(legacyMeRes.status).toBe(200);
+    const legacyMeJson = await legacyMeRes.json();
+    expect(legacyMeJson.user.defaultColor).toMatch(/^#[0-9a-f]{6}$/);
+    expect((await repo.getUserById('legacy-null-color-user'))?.default_color).toBe(
+      legacyMeJson.user.defaultColor
+    );
+
+    // 3. POST /api/events and POST /api/events/[id]/participants force Account Color for signed-in users
+    const createOwnRes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Account Color Host Event',
+          hostColor: '#000000',
+          mode: 'dateOnly',
+          searchStart: '2026-12-10',
+          searchEnd: '2026-12-12',
+          durationMode: 'fixed',
+          durationValue: 1,
+        },
+        userCookie
+      )
+    );
+    expect(createOwnRes.status).toBe(201);
+    const ownEvent = await createOwnRes.json();
+    const ownState = await (
+      await eventGet(
+        new Request(`http://localhost:3000/api/events/${ownEvent.eventId}`, {
+          headers: { cookie: userCookie },
+        }),
+        { params: Promise.resolve({ id: ownEvent.eventId }) }
+      )
+    ).json();
+    expect(ownState.participants[0].color).toBe('#f43f5e');
+
+    // Host (dev persona) creates a second event, confirms it, and user joins (passing bogus color)
+    const hostLogin = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'host' })
+    );
+    const hostCookie = extractCookiePair(hostLogin, SESSION_COOKIE_NAME)!;
+    const secondEvRes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Confirmed Propagation Target',
+          mode: 'dateOnly',
+          searchStart: '2026-12-20',
+          searchEnd: '2026-12-22',
+          durationMode: 'fixed',
+          durationValue: 1,
+        },
+        hostCookie
+      )
+    );
+    const secondEv = await secondEvRes.json();
+
+    const joinRes = await participantsPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${secondEv.eventId}/participants`,
+        'POST',
+        { color: '#111111' },
+        userCookie
+      ),
+      { params: Promise.resolve({ id: secondEv.eventId }) }
+    );
+    expect(joinRes.status).toBe(201);
+    const joinedState = (await joinRes.json()).state;
+    const joinedMe = joinedState.participants.find(
+      (p: { discordUserId: string | null }) => p.discordUserId === 'discord-color-user'
+    );
+    expect(joinedMe.color).toBe('#f43f5e');
+
+    await confirmPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${secondEv.eventId}/confirm`,
+        'POST',
+        { keys: ['2026-12-21'] },
+        hostCookie
+      ),
+      { params: Promise.resolve({ id: secondEv.eventId }) }
+    );
+
+    // 4. PATCH /api/auth/me updates Account Color and propagates to both polling and confirmed events
+    const patchRes = await authMePatch(
+      jsonRequest('http://localhost:3000/api/auth/me', 'PATCH', { defaultColor: '#22D3EE' }, userCookie)
+    );
+    expect(patchRes.status).toBe(200);
+    expect((await patchRes.json()).user.defaultColor).toBe('#22d3ee');
+
+    const ownAfterPatch = await (
+      await eventGet(
+        new Request(`http://localhost:3000/api/events/${ownEvent.eventId}`, {
+          headers: { cookie: userCookie },
+        }),
+        { params: Promise.resolve({ id: ownEvent.eventId }) }
+      )
+    ).json();
+    expect(ownAfterPatch.participants[0].color).toBe('#22d3ee');
+
+    const confirmedAfterPatch = await (
+      await eventGet(
+        new Request(`http://localhost:3000/api/events/${secondEv.eventId}`, {
+          headers: { cookie: userCookie },
+        }),
+        { params: Promise.resolve({ id: secondEv.eventId }) }
+      )
+    ).json();
+    const confirmedMe = confirmedAfterPatch.participants.find(
+      (p: { discordUserId: string | null }) => p.discordUserId === 'discord-color-user'
+    );
+    expect(confirmedMe.color).toBe('#22d3ee');
+  });
+
+  it('propagates Account Routine exception adds/removals to active polling events while preserving per-slot and confirmed snapshots', async () => {
+    const { POST: dayFreePost } = await import('@/app/api/me/day-free/route');
+    const repo = await getRepo();
+
+    await repo.upsertUser({
+      id: 'routine-exc-user',
+      username: 'exc_tester',
+      global_name: 'Exception Tester',
+      avatar_url: null,
+      default_color: '#3b82f6',
+      guilds_json: JSON.stringify([{ id: 'guild-exc', name: 'Exc Guild', icon: null, permissions: '0' }]),
+      updated_at: Date.now(),
+    });
+    const sessionVal = createSessionCookieValue({
+      userId: 'routine-exc-user',
+      guilds: [{ id: 'guild-exc', name: 'Exc Guild', icon: null, permissions: '0' }],
+    });
+    const userCookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(sessionVal)}`;
+
+    // 1. Save Account Routine "Work" (Mon-Fri 09:00-18:00)
+    const initPut = await routinesPut(
+      jsonRequest(
+        'http://localhost:3000/api/me/routines',
+        'PUT',
+        {
+          routines: [
+            {
+              id: 'ur-work-exc',
+              label: 'Work',
+              days: [0, 1, 2, 3, 4],
+              startMin: 540,
+              endMin: 1080,
+              isPublicLabel: true,
+              enabled: true,
+              exceptions: [],
+            },
+          ],
+        },
+        userCookie
+      )
+    );
+    expect(initPut.status).toBe(200);
+
+    // Create timeSlot polling event, dateOnly polling event, and confirmed dateOnly event
+    const tsEv = await (
+      await eventsPost(
+        jsonRequest(
+          'http://localhost:3000/api/events',
+          'POST',
+          {
+            title: 'Polling TimeSlot',
+            mode: 'timeSlot',
+            searchStart: '2026-12-21',
+            searchEnd: '2026-12-26',
+            dayStartMin: 540,
+            dayEndMin: 1080,
+            durationMode: 'fixed',
+            durationValue: 2,
+          },
+          userCookie
+        )
+      )
+    ).json();
+
+    const doEv = await (
+      await eventsPost(
+        jsonRequest(
+          'http://localhost:3000/api/events',
+          'POST',
+          {
+            title: 'Polling DateOnly',
+            mode: 'dateOnly',
+            searchStart: '2026-12-21',
+            searchEnd: '2026-12-26',
+            durationMode: 'fixed',
+            durationValue: 1,
+          },
+          userCookie
+        )
+      )
+    ).json();
+
+    const confEv = await (
+      await eventsPost(
+        jsonRequest(
+          'http://localhost:3000/api/events',
+          'POST',
+          {
+            title: 'Confirmed Frozen',
+            mode: 'dateOnly',
+            searchStart: '2026-12-21',
+            searchEnd: '2026-12-26',
+            durationMode: 'fixed',
+            durationValue: 1,
+          },
+          userCookie
+        )
+      )
+    ).json();
+
+    await confirmPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${confEv.eventId}/confirm`,
+        'POST',
+        { keys: ['2026-12-26'] },
+        userCookie
+      ),
+      { params: Promise.resolve({ id: confEv.eventId }) }
+    );
+
+    const fetchEvent = async (evId: string) =>
+      (
+        await eventGet(
+          new Request(`http://localhost:3000/api/events/${evId}`, {
+            headers: { cookie: userCookie },
+          }),
+          { params: Promise.resolve({ id: evId }) }
+        )
+      ).json();
+
+    // 2. Add per-slot exception on timeSlot polling event and event-local date exception on dateOnly polling event
+    const tsInitial = await fetchEvent(tsEv.eventId);
+    const tsRule = tsInitial.participants[0].recurringRules[0];
+    const patchTs = await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${tsEv.eventId}/participants/${tsEv.participantId}`,
+        'PATCH',
+        {
+          recurringRules: [{ ...tsRule, exceptions: ['2026-12-23|540'] }],
+        },
+        userCookie
+      ),
+      { params: Promise.resolve({ id: tsEv.eventId, pid: tsEv.participantId }) }
+    );
+    expect(patchTs.status).toBe(200);
+
+    const doInitial = await fetchEvent(doEv.eventId);
+    const doRule = doInitial.participants[0].recurringRules[0];
+    const patchDo = await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${doEv.eventId}/participants/${doEv.participantId}`,
+        'PATCH',
+        {
+          recurringRules: [{ ...doRule, exceptions: ['2026-12-22'] }],
+        },
+        userCookie
+      ),
+      { params: Promise.resolve({ id: doEv.eventId, pid: doEv.participantId }) }
+    );
+    expect(patchDo.status).toBe(200);
+
+    // 3. PUT /api/me/routines adds '2026-12-25' -> propagates to both polling events, keeps per-slot & event-local, confirmed stays frozen
+    const addRes = await routinesPut(
+      jsonRequest(
+        'http://localhost:3000/api/me/routines',
+        'PUT',
+        {
+          routines: [
+            {
+              id: 'ur-work-exc',
+              label: 'Work',
+              days: [0, 1, 2, 3, 4],
+              startMin: 540,
+              endMin: 1080,
+              isPublicLabel: true,
+              enabled: true,
+              exceptions: ['2026-12-25'],
+            },
+          ],
+        },
+        userCookie
+      )
+    );
+    expect(addRes.status).toBe(200);
+
+    const meRoutinesAfterAdd = await (
+      await routinesGet(new Request('http://localhost:3000/api/me/routines', { headers: { cookie: userCookie } }))
+    ).json();
+    expect(meRoutinesAfterAdd.routines[0].exceptions).toEqual(['2026-12-25']);
+
+    const tsAfterAdd = await fetchEvent(tsEv.eventId);
+    expect([...tsAfterAdd.participants[0].recurringRules[0].exceptions].sort()).toEqual([
+      '2026-12-23|540',
+      '2026-12-25',
+    ]);
+
+    const doAfterAdd = await fetchEvent(doEv.eventId);
+    expect([...doAfterAdd.participants[0].recurringRules[0].exceptions].sort()).toEqual([
+      '2026-12-22',
+      '2026-12-25',
+    ]);
+
+    const confAfterAdd = await fetchEvent(confEv.eventId);
+    expect(confAfterAdd.participants[0].recurringRules[0].exceptions).toEqual([]);
+
+    // 4. PUT /api/me/routines removes '2026-12-25' -> removes from Account and polling events while keeping '2026-12-23|540' and '2026-12-22'
+    const removeRes = await routinesPut(
+      jsonRequest(
+        'http://localhost:3000/api/me/routines',
+        'PUT',
+        {
+          routines: [
+            {
+              id: 'ur-work-exc',
+              label: 'Work',
+              days: [0, 1, 2, 3, 4],
+              startMin: 540,
+              endMin: 1080,
+              isPublicLabel: true,
+              enabled: true,
+              exceptions: [],
+            },
+          ],
+        },
+        userCookie
+      )
+    );
+    expect(removeRes.status).toBe(200);
+
+    const meRoutinesAfterRemove = await (
+      await routinesGet(new Request('http://localhost:3000/api/me/routines', { headers: { cookie: userCookie } }))
+    ).json();
+    expect(meRoutinesAfterRemove.routines[0].exceptions).toEqual([]);
+
+    const tsAfterRemove = await fetchEvent(tsEv.eventId);
+    expect(tsAfterRemove.participants[0].recurringRules[0].exceptions).toEqual(['2026-12-23|540']);
+
+    const doAfterRemove = await fetchEvent(doEv.eventId);
+    expect(doAfterRemove.participants[0].recurringRules[0].exceptions).toEqual(['2026-12-22']);
+
+    // 5. POST /api/me/day-free for '2026-12-24' (Thu) -> adds to Account and propagates to polling events, confirmed stays frozen
+    const dayFreeRes = await dayFreePost(
+      jsonRequest('http://localhost:3000/api/me/day-free', 'POST', { date: '2026-12-24' }, userCookie)
+    );
+    expect(dayFreeRes.status).toBe(200);
+    expect((await dayFreeRes.json()).exemptedRoutinesCount).toBe(1);
+
+    const meRoutinesAfterDayFree = await (
+      await routinesGet(new Request('http://localhost:3000/api/me/routines', { headers: { cookie: userCookie } }))
+    ).json();
+    expect(meRoutinesAfterDayFree.routines[0].exceptions).toContain('2026-12-24');
+
+    const tsAfterDayFree = await fetchEvent(tsEv.eventId);
+    expect([...tsAfterDayFree.participants[0].recurringRules[0].exceptions].sort()).toEqual([
+      '2026-12-23|540',
+      '2026-12-24',
+    ]);
+
+    const doAfterDayFree = await fetchEvent(doEv.eventId);
+    expect([...doAfterDayFree.participants[0].recurringRules[0].exceptions].sort()).toEqual([
+      '2026-12-22',
+      '2026-12-24',
+    ]);
+
+    const confAfterDayFree = await fetchEvent(confEv.eventId);
+    expect(confAfterDayFree.participants[0].recurringRules[0].exceptions).toEqual([]);
+
+    // 6. Removing '2026-12-24' inside the polling event persists without read-time resurrection
+    const tsRuleBeforeClear = tsAfterDayFree.participants[0].recurringRules[0];
+    const patchClearRes = await participantPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${tsEv.eventId}/participants/${tsEv.participantId}`,
+        'PATCH',
+        {
+          recurringRules: [{ ...tsRuleBeforeClear, exceptions: ['2026-12-23|540'] }],
+        },
+        userCookie
+      ),
+      { params: Promise.resolve({ id: tsEv.eventId, pid: tsEv.participantId }) }
+    );
+    expect(patchClearRes.status).toBe(200);
+
+    const tsAfterEventClear = await fetchEvent(tsEv.eventId);
+    expect(tsAfterEventClear.participants[0].recurringRules[0].exceptions).toEqual(['2026-12-23|540']);
   });
 });
