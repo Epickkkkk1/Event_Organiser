@@ -4,6 +4,7 @@ import {
   handleRouteError,
   readAuthContext,
   requireSessionFromRequest,
+  resolveAppBaseUrl,
 } from '@/lib/server/http';
 
 export const runtime = 'nodejs';
@@ -26,7 +27,7 @@ export async function PATCH(req: Request, context: { params: Promise<{ id: strin
     const session = requireSessionFromRequest(req);
     const { hostToken } = readAuthContext(req);
     const body = await req.json();
-    const updated = await updateEvent(id, { session, hostToken }, body);
+    const updated = await updateEvent(id, { session, hostToken }, body, resolveAppBaseUrl(req));
     return NextResponse.json(updated);
   } catch (err) {
     return handleRouteError(err);

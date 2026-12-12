@@ -328,6 +328,47 @@ export async function createOrUpdateScheduledEvent(params: {
   };
 }
 
+/**
+ * Push SyncSlot edits for an already-confirmed event to its linked Discord Scheduled Event,
+ * preserving the existing Discord entity_type (Voice/Stage vs External).
+ */
+export async function syncScheduledEventMetadata(params: {
+  guildId: string;
+  scheduledEventId: string;
+  event: EventDTO;
+  confirmed: ConfirmedWindow;
+  appBaseUrl: string;
+}): Promise<void> {
+  const { guildId, scheduledEventId, event, confirmed, appBaseUrl } = params;
+  const existing = await getGuildScheduledEvent(guildId, scheduledEventId);
+  const eventUrl = buildEventUrl(appBaseUrl, event.id);
+  const { startIso, endIso } = resolveConfirmedTimestamps(confirmed);
+
+  const descriptionParts = [event.description.trim(), `SyncSlot: ${eventUrl}`].filter(Boolean);
+  const description = descriptionParts.join('\n\n').slice(0, 1000);
+
+  const payload: Record<string, unknown> = {
+    name: event.title.slice(0, 100),
+    description,
+    scheduled_start_time: startIso,
+    scheduled_end_time: endIso,
+  };
+
+  if (existing.entityType === 3) {
+    payload.entity_metadata = {
+      location: (event.location.trim() || eventUrl).slice(0, 100),
+    };
+  }
+
+  await discordBotRequest<unknown>(
+    `/guilds/${encodeURIComponent(guildId)}/scheduled-events/${encodeURIComponent(scheduledEventId)}`,
+    {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
 /** Post a confirmed event summary embed using Discord <t:UNIX:F> timestamps. */
 export async function postConfirmedAnnouncement(params: {
   channelId: string;

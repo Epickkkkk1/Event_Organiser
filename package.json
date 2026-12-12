@@ -6,9 +6,11 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "test": "vitest run"
+    "test": "vitest run",
+    "discord:register-commands": "node scripts/register-discord-commands.mjs"
   },
   "dependencies": {
+    "@discord/embedded-app-sdk": "^2.5.0",
     "@supabase/supabase-js": "^2.120.0",
     "lucide-react": "^0.475.0",
     "nanoid": "^5.1.0",

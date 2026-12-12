@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
+import { isValidHexColor, normalizeHexColor, pickUniqueAccountColor } from '@/lib/colors';
 import { createSessionCookieValue, isDevAuthEnabled, isSecureRequest } from '@/lib/server/auth';
-import { getRepo, toUserDTO } from '@/lib/server/eventService';
+import { getRepo, reconcilePeerAccountColors, toUserDTO } from '@/lib/server/eventService';
 import {
   handleRouteError,
   SESSION_COOKIE_TTL_SECONDS,
@@ -85,25 +86,46 @@ export async function POST(req: Request) {
     const repo = await getRepo();
     const existing = await repo.getUserById(target.id);
     const now = Date.now();
+    let initialColor: string | undefined;
+    if (!existing) {
+      const peers = await repo.listUsersSharingGuilds(
+        target.id,
+        DEV_GUILDS.map((g) => g.id)
+      );
+      const taken = new Set(
+        peers
+          .filter((u) => u.id !== target.id && isValidHexColor(u.default_color))
+          .map((u) => normalizeHexColor(u.default_color!))
+      );
+      initialColor = taken.has(normalizeHexColor(target.defaultColor))
+        ? pickUniqueAccountColor(target.id, taken)
+        : target.defaultColor;
+    }
     const userRow = await repo.upsertUser({
       id: target.id,
       username: target.username,
       global_name: target.globalName,
       avatar_url: null,
-      default_color: existing ? undefined : target.defaultColor,
+      default_color: existing ? undefined : initialColor,
       guilds_json: JSON.stringify(DEV_GUILDS),
       created_at: existing?.created_at ?? now,
       updated_at: now,
     });
+    await reconcilePeerAccountColors(
+      repo,
+      userRow.id,
+      DEV_GUILDS.map((g) => g.id)
+    );
+    const freshRow = (await repo.getUserById(userRow.id)) ?? userRow;
 
     const signedSession = createSessionCookieValue({
-      userId: userRow.id,
+      userId: freshRow.id,
       guilds: [],
       exp: now + SESSION_COOKIE_TTL_SECONDS * 1000,
     });
 
     const res = NextResponse.json({
-      user: toUserDTO(userRow),
+      user: toUserDTO(freshRow),
       guilds: DEV_GUILDS,
     });
     setSessionCookie(res, signedSession, isSecureRequest(req));

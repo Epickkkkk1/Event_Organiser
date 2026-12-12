@@ -23,6 +23,7 @@ import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { UserAvatar } from '@/components/UserAvatar';
 import { Alert, Badge, Button, Card, cx } from '@/components/ui';
 import { formatDateSpan, formatDeadline, formatMinutes } from '@/lib/dates';
+import { isDiscordActivityContext, openExternalInDiscordOrBrowser } from '@/lib/discordActivity';
 import type { EventWithDiscord } from '@/lib/discordFormat';
 
 interface TopBarProps {
@@ -144,6 +145,12 @@ export function TopBar({
                 href={event.discordEventUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (isDiscordActivityContext() && event.discordEventUrl) {
+                    e.preventDefault();
+                    openExternalInDiscordOrBrowser(event.discordEventUrl);
+                  }
+                }}
                 className="inline-flex min-h-[40px] sm:min-h-[36px] items-center justify-center gap-1.5 rounded-lg border border-brand-600/40 bg-brand-50/70 px-3 py-1.5 text-xs font-medium text-brand-800 hover:bg-brand-100/70 dark:border-teal-700 dark:bg-teal-950/40 dark:text-teal-300 dark:hover:bg-teal-950/60 transition-colors"
               >
                 <ExternalLink className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />

@@ -6,6 +6,7 @@ import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { useAuth } from '@/components/AuthProvider';
 import { Alert, Button, Card, Spinner, cx } from '@/components/ui';
 import { HKT_TIMEZONE } from '@/lib/dates';
+import { isDiscordActivityContext, openExternalInDiscordOrBrowser } from '@/lib/discordActivity';
 import type { DiscordGuildChannels, DiscordGuildsResponse, EventWithDiscord } from '@/lib/discordFormat';
 import type { EventResponseDTO } from '@/lib/types';
 
@@ -295,6 +296,12 @@ export function DiscordEventModal({
                 href={event.discordEventUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                onClick={(e) => {
+                  if (isDiscordActivityContext() && event.discordEventUrl) {
+                    e.preventDefault();
+                    openExternalInDiscordOrBrowser(event.discordEventUrl);
+                  }
+                }}
                 className="inline-flex items-center gap-1.5 font-semibold text-brand-800 hover:underline dark:text-teal-300"
               >
                 <ExternalLink className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />

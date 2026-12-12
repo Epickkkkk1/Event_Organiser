@@ -17,11 +17,11 @@ A Participant automatically added from a linked Discord Scheduled Event's Intere
 _Avoid_: Auto-participant, bot-synced user
 
 **Account Color**:
-The single canonical color assigned to a User (auto-picked on first Discord sign-in to minimize collisions within their shared servers and editable in Account) and used consistently across all calendars and Events.
+The single canonical color uniquely owned by one User within a Discord server (auto-assigned without collisions on sign-in, auto-reassigned for newer duplicates if collisions exist, and editable in Account with taken colors disabled) and used consistently across all calendars and Events.
 _Avoid_: Default color, event color, participant color override
 
 **Event**:
-A group scheduling workspace in either date-only or time-slot mode that moves from polling to confirmed once the host locks a winning window.
+A group scheduling workspace owned by SyncSlot as the source of truth in either date-only or time-slot mode that moves from polling to confirmed once the host locks a winning window and pushes details to any linked Discord Scheduled Event.
 _Avoid_: Poll, meeting, invite
 
 **Confirmed Event Window**:

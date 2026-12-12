@@ -14,9 +14,11 @@ Works **locally out of the box** (with built-in SQLite + SSE + Dev Mode personas
 - **Busy-First Availability & Account Synced Routines:**
   - Participants join as *Want to join (Pending)*, mark unavailable dates/slots by dragging on the calendar or via *My Schedule*, and click **Confirm Availability** or **I'm All Free** to enter consensus.
   - Save reusable weekly recurring routines to your account (`/routines`) and import them into any event with one click; private rule labels are stripped server-side from other participants.
-- **Discord Bot & Community Helpers:**
-  - Link a Discord text channel to post/update rich poll embeds with a direct link button (`Post / Update in Discord`).
-  - Confirm a winning time and optionally publish a native **Discord Scheduled Event** (Voice Channel or External location) plus a confirmed summary embed.
+- **Discord Bot, Slash Commands & Activity Integration:**
+  - Type `/syncslot` in any channel (via `/api/discord/interactions`) to open the SyncSlot Dashboard, create a new poll, or jump straight into active server events without copy-pasting links.
+  - Launch SyncSlot natively inside Discord via **Discord Embedded App (Activity)** support (`@discord/embedded-app-sdk`).
+  - Link a Discord text channel to post/update rich poll embeds (`Post / Update in Discord`).
+  - Confirm a winning time to publish a native **Discord Scheduled Event** (Voice Channel or External location) plus a confirmed summary embed; edits to confirmed SyncSlot events stay synced to Discord as the single source of truth.
   - Copy dynamic Discord timestamps (`<t:UNIX:F>`) from candidate cards and confirmed banners, and copy pending participant `@mentions` (`<@id1> <@id2>`) with one click.
 - **Consensus & Host Controls:**
   - Ranks the best free overlap windows, supports Host **Required** filters (plus local what-if filters for viewers), auto-switches from **Colored Bars** to **Heatmap** past 8 participants, and syncs live via **Supabase Realtime** or **SSE**.
@@ -49,12 +51,29 @@ Open `http://localhost:3000` in your browser. Without any environment variables 
      - Local: `http://localhost:3000/api/auth/discord/callback`
      - Production: `https://your-domain.vercel.app/api/auth/discord/callback`
    - SyncSlot requests the `identify` and `guilds` OAuth2 scopes.
-3. **Bot Configuration (Optional — enables channel embeds & Scheduled Events):**
+3. **Bot Configuration (Optional — enables channel embeds, Slash Commands & Scheduled Events):**
    - Open **Bot**, create/reset a **Bot Token** (`DISCORD_BOT_TOKEN`).
+   - Open **General Information** and copy your **Public Key** (`DISCORD_PUBLIC_KEY`).
    - Open **OAuth2 → URL Generator**:
-     - Scopes: check `bot`.
+     - Scopes: check `bot` and `applications.commands`.
      - Bot Permissions: check **`View Channels`**, **`Send Messages`**, **`Embed Links`**, and **`Manage Events`**.
    - Open the generated URL to invite the bot to your Discord server(s).
+4. **Slash Commands (`/syncslot` — works immediately in any server size):**
+   - In **General Information → Interactions Endpoint URL**, enter `https://your-domain.vercel.app/api/discord/interactions` and click **Save Changes**.
+   - Register the `/syncslot` command once:
+     ```bash
+     npm run discord:register-commands
+     ```
+5. **Discord Embedded App (Activity) Setup & Verification (>25-member servers):**
+   - Set `NEXT_PUBLIC_DISCORD_CLIENT_ID` equal to your `DISCORD_CLIENT_ID`.
+   - Under **Activities → Settings**, enable Activities and configure **URL Mappings** (enter the prefix without `/.proxy`; Discord mounts each prefix under `/.proxy/...`):
+     - Prefix `/` → Target `your-domain.vercel.app`
+     - *(Optional)* Prefix `/supabase` → Target `your-project-id.supabase.co` (and set `NEXT_PUBLIC_SUPABASE_ACTIVITY_PROXY_PATH=/.proxy/supabase`)
+     - *(Optional)* Prefix `/discord-cdn` → Target `cdn.discordapp.com` (and set `NEXT_PUBLIC_DISCORD_CDN_PROXY_PATH=/.proxy/discord-cdn`)
+   - Under **General Information**, set:
+     - **Privacy Policy URL:** `https://your-domain.vercel.app/privacy`
+     - **Terms of Service URL:** `https://your-domain.vercel.app/terms`
+   - Test first in a private server with **<25 members**, then complete **App Verification** (Developer Team + Stripe Identity check, keeping **App Discovery** disabled if private). *(During Discord's review, leave `DISCORD_ALLOWED_GUILD_IDS` empty so reviewers aren't blocked, then restore your server ID after approval.)*
 
 ---
 
@@ -71,9 +90,13 @@ Copy `.env.example` to `.env.local` for local configuration or add these in **Ve
 | `SESSION_SECRET` | Production | Secret key used to HMAC-SHA256 sign the `syncslot_session` cookie (e.g. `openssl rand -hex 32`). |
 | `DISCORD_CLIENT_ID` | For Discord OAuth | Discord Application OAuth2 Client ID. |
 | `DISCORD_CLIENT_SECRET` | For Discord OAuth | Discord Application OAuth2 Client Secret. |
+| `NEXT_PUBLIC_DISCORD_CLIENT_ID` | For Discord Activity | Same Discord Client ID exposed to the browser Embedded App SDK. |
+| `DISCORD_PUBLIC_KEY` | For Slash Commands | Ed25519 Public Key from Discord Developer Portal → General Information. |
 | `DISCORD_REDIRECT_URI` | Optional | Explicit OAuth2 callback URL (defaults to `<origin>/api/auth/discord/callback`). |
 | `DISCORD_ALLOWED_GUILD_IDS` | Optional | Comma-separated Discord guild IDs allowed to sign in. Leave empty to allow any Discord user. |
-| `DISCORD_BOT_TOKEN` | Optional | Discord Bot token for listing channels, posting poll embeds, and publishing Scheduled Events. |
+| `DISCORD_BOT_TOKEN` | Optional | Discord Bot token for listing channels, posting poll embeds, registering commands, and publishing Scheduled Events. |
+| `NEXT_PUBLIC_SUPABASE_ACTIVITY_PROXY_PATH` | Optional | Discord Activity URL Mapping prefix for Supabase Realtime (e.g. `/.proxy/supabase`). |
+| `NEXT_PUBLIC_DISCORD_CDN_PROXY_PATH` | Optional | Discord Activity URL Mapping prefix for Discord avatars (e.g. `/.proxy/discord-cdn`). |
 
 ---
 

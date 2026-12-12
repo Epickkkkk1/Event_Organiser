@@ -29,7 +29,7 @@ import {
   Skeleton,
   cx,
 } from '@/components/ui';
-import { PRESET_COLORS } from '@/lib/colors';
+import { isValidHexColor, normalizeHexColor, PRESET_COLORS } from '@/lib/colors';
 
 function AccountContent() {
   const searchParams = useSearchParams();
@@ -37,6 +37,7 @@ function AccountContent() {
   const {
     user,
     guilds,
+    takenColors,
     loading: authLoading,
     devAuthEnabled,
     logout,
@@ -47,7 +48,7 @@ function AccountContent() {
   const [color, setColor] = useState<string>(PRESET_COLORS[0]);
   const [savingColor, setSavingColor] = useState(false);
   const [savedBanner, setSavedBanner] = useState(false);
-  const [colorError, setColorError] = useState(false);
+  const [colorErrorMsg, setColorErrorMsg] = useState<string | null>(null);
   const [switchingPersona, setSwitchingPersona] = useState<DevPersona | null>(
     null
   );
@@ -62,18 +63,30 @@ function AccountContent() {
     } else {
       setColor(PRESET_COLORS[0]);
     }
+    setColorErrorMsg(null);
   }, [user?.id, user?.defaultColor]);
+
+  const isSelectedColorTaken =
+    isValidHexColor(color) && takenColors.includes(normalizeHexColor(color));
 
   const handleSaveColor = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!user) return;
-    setSavingColor(true);
-    setColorError(false);
+    setColorErrorMsg(null);
     setSavedBanner(false);
-    const ok = await updateDefaultColor(color);
+    if (isSelectedColorTaken) {
+      setColorErrorMsg(t('colorAlreadyTaken'));
+      return;
+    }
+    setSavingColor(true);
+    const result = await updateDefaultColor(color);
     setSavingColor(false);
-    if (!ok) {
-      setColorError(true);
+    if (!result.ok) {
+      setColorErrorMsg(
+        result.errorCode === 'COLOR_ALREADY_TAKEN'
+          ? t('colorAlreadyTaken')
+          : t('toastActionFailed')
+      );
       return;
     }
     setSavedBanner(true);
@@ -255,14 +268,21 @@ function AccountContent() {
                 <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
                   {t('defaultColorLabel')}
                 </span>
-                <ColorPicker value={color} onChange={setColor} />
+                <ColorPicker
+                  value={color}
+                  onChange={(next) => {
+                    setColor(next);
+                    setColorErrorMsg(null);
+                  }}
+                  disabledColors={takenColors}
+                />
               </div>
 
               {savedBanner ? (
                 <Alert kind="success" title={t('savedToast')} />
               ) : null}
-              {colorError ? (
-                <Alert kind="error">{t('toastActionFailed')}</Alert>
+              {colorErrorMsg ? (
+                <Alert kind="error">{colorErrorMsg}</Alert>
               ) : null}
 
               <Button
@@ -270,6 +290,7 @@ function AccountContent() {
                 variant="primary"
                 block
                 busy={savingColor}
+                disabled={isSelectedColorTaken}
               >
                 <Check className="h-4 w-4" aria-hidden="true" />
                 <span>{t('saveBtn')}</span>

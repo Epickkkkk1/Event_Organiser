@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { NextResponse } from 'next/server';
-import { assignInitialAccountColor } from '@/lib/colors';
+import { pickUniqueAccountColor } from '@/lib/colors';
 import {
   createSessionCookieValue,
   filterAllowedGuilds,
@@ -10,7 +10,7 @@ import {
   OAUTH_STATE_COOKIE_NAME,
   sanitizeNextPath,
 } from '@/lib/server/auth';
-import { getRepo } from '@/lib/server/eventService';
+import { getRepo, reconcilePeerAccountColors } from '@/lib/server/eventService';
 import {
   parseCookieValue,
   SESSION_COOKIE_TTL_SECONDS,
@@ -177,15 +177,16 @@ export async function GET(req: Request) {
     const repo = await getRepo();
     const existingUser = await repo.getUserById(discordUser.id);
     let assignedColor: string | undefined;
+    const allowedGuildIds = allowedGuilds.map((g) => g.id);
     if (!existingUser?.default_color) {
       const peers = await repo.listUsersSharingGuilds(
         discordUser.id,
-        allowedGuilds.map((g) => g.id)
+        allowedGuildIds
       );
       const peerColors = peers
         .filter((u) => u.id !== discordUser.id && u.default_color)
         .map((u) => u.default_color!);
-      assignedColor = assignInitialAccountColor(discordUser.id, peerColors);
+      assignedColor = pickUniqueAccountColor(discordUser.id, peerColors);
     }
     await repo.upsertUser({
       id: discordUser.id,
@@ -196,6 +197,7 @@ export async function GET(req: Request) {
       guilds_json: JSON.stringify(allowedGuilds),
       updated_at: Date.now(),
     });
+    await reconcilePeerAccountColors(repo, discordUser.id, allowedGuildIds);
 
     const signedSession = createSessionCookieValue({
       userId: discordUser.id,

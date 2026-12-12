@@ -179,6 +179,8 @@ export interface UserRoutineDTO {
 export interface AuthMeDTO {
   user: UserDTO | null;
   guilds: DiscordGuildSummary[];
+  takenColors: string[];
+  discordClientId: string | null;
   discordConfigured: boolean;
   devAuthEnabled: boolean;
 }

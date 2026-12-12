@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { POST as devLoginPost } from '@/app/api/auth/dev-login/route';
+import { POST as activityAuthPost } from '@/app/api/auth/discord/activity/route';
 import { GET as discordCallbackGet } from '@/app/api/auth/discord/callback/route';
 import { GET as discordStartGet } from '@/app/api/auth/discord/route';
 import { POST as logoutPost } from '@/app/api/auth/logout/route';
@@ -2023,5 +2024,141 @@ describe('Discord OAuth, Verified Ownership, Guild Gating & Routines API', () =>
     const confAfter = await fetchEvent(confEv.eventId);
     expect(confAfter.participants[0].recurringRules[0].startDate).toBe('2026-12-07');
     expect(confAfter.participants[0].recurringRules[0].endDate).toBe('2026-12-20');
+  });
+
+  it('returns takenColors, auto-heals duplicate colors, and blocks duplicate Account Color saves with 409', async () => {
+    const repo = await getRepo();
+    const guildJson = JSON.stringify([
+      { id: 'guild-unique-color', name: 'Unique Guild', icon: null, permissions: '0' },
+    ]);
+
+    await repo.upsertUser({
+      id: 'uc-early',
+      username: 'uc_early',
+      global_name: 'Early User',
+      avatar_url: null,
+      default_color: '#3b82f6',
+      guilds_json: guildJson,
+      created_at: 10_000,
+      updated_at: 10_000,
+    });
+    await repo.upsertUser({
+      id: 'uc-late',
+      username: 'uc_late',
+      global_name: 'Late User',
+      avatar_url: null,
+      default_color: '#3b82f6',
+      guilds_json: guildJson,
+      created_at: 20_000,
+      updated_at: 20_000,
+    });
+
+    const lateSession = createSessionCookieValue({
+      userId: 'uc-late',
+      guilds: [{ id: 'guild-unique-color', name: 'Unique Guild', icon: null, permissions: '0' }],
+    });
+    const lateCookie = `${SESSION_COOKIE_NAME}=${encodeURIComponent(lateSession)}`;
+
+    // GET /api/auth/me heals uc-late's duplicate color and returns uc-early's color in takenColors
+    const meRes = await authMeGet(
+      new Request('http://localhost:3000/api/auth/me', { headers: { cookie: lateCookie } })
+    );
+    expect(meRes.status).toBe(200);
+    const meJson = await meRes.json();
+    expect(meJson.user.defaultColor).not.toBe('#3b82f6');
+    expect(meJson.takenColors).toContain('#3b82f6');
+    expect(meJson.takenColors).not.toContain(meJson.user.defaultColor);
+
+    // PATCH /api/auth/me rejects selecting uc-early's taken color with 409 COLOR_ALREADY_TAKEN
+    const conflictRes = await authMePatch(
+      jsonRequest(
+        'http://localhost:3000/api/auth/me',
+        'PATCH',
+        { defaultColor: '#3B82F6' },
+        lateCookie
+      )
+    );
+    expect(conflictRes.status).toBe(409);
+    expect((await conflictRes.json()).error).toBe('COLOR_ALREADY_TAKEN');
+
+    // Re-saving own color or choosing an unused custom hex succeeds
+    const customOkRes = await authMePatch(
+      jsonRequest(
+        'http://localhost:3000/api/auth/me',
+        'PATCH',
+        { defaultColor: '#123456' },
+        lateCookie
+      )
+    );
+    expect(customOkRes.status).toBe(200);
+    expect((await customOkRes.json()).user.defaultColor).toBe('#123456');
+  });
+
+  it('authenticates Discord Activity sessions via code exchange, enforces guild allowlist, and accepts Bearer tokens', async () => {
+    process.env.DISCORD_CLIENT_ID = 'act-client-id';
+    process.env.DISCORD_CLIENT_SECRET = 'act-client-secret';
+    process.env.DISCORD_ALLOWED_GUILD_IDS = 'guild-act-allowed';
+
+    const originalFetch = globalThis.fetch;
+    let mockGuilds = [{ id: 'guild-other', name: 'Other', icon: null, permissions: '0' }];
+
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url === 'https://discord.com/api/oauth2/token') {
+        return new Response(JSON.stringify({ access_token: 'act-access-tok' }), { status: 200 });
+      }
+      if (url === 'https://discord.com/api/users/@me') {
+        return new Response(
+          JSON.stringify({
+            id: 'act-user-1',
+            username: 'activity_player',
+            global_name: 'Activity Player',
+            avatar: null,
+          }),
+          { status: 200 }
+        );
+      }
+      if (url === 'https://discord.com/api/users/@me/guilds') {
+        return new Response(JSON.stringify(mockGuilds), { status: 200 });
+      }
+      throw new Error(`Unexpected fetch: ${url}`);
+    }) as typeof fetch;
+
+    try {
+      // Blocked when user is not in DISCORD_ALLOWED_GUILD_IDS
+      const blockedRes = await activityAuthPost(
+        jsonRequest('http://localhost:3000/api/auth/discord/activity', 'POST', { code: 'bad-guild' })
+      );
+      expect(blockedRes.status).toBe(403);
+      expect((await blockedRes.json()).error).toBe('GUILD_RESTRICTED');
+
+      // Allowed guild succeeds and returns Bearer sessionToken + unique Account Color
+      mockGuilds = [{ id: 'guild-act-allowed', name: 'Main Squad', icon: null, permissions: '8' }];
+      const okRes = await activityAuthPost(
+        jsonRequest('http://localhost:3000/api/auth/discord/activity', 'POST', { code: 'good-code' })
+      );
+      expect(okRes.status).toBe(200);
+      const okJson = await okRes.json();
+      expect(okJson.accessToken).toBe('act-access-tok');
+      expect(typeof okJson.sessionToken).toBe('string');
+      expect(okJson.user.id).toBe('act-user-1');
+      expect(okJson.user.defaultColor).toMatch(/^#[0-9a-f]{6}$/);
+      expect(okJson.guilds).toEqual([
+        { id: 'guild-act-allowed', name: 'Main Squad', icon: null, permissions: '8' },
+      ]);
+
+      // Follow-up API request authenticates using Authorization: Bearer without cookies
+      const bearerMeRes = await authMeGet(
+        new Request('http://localhost:3000/api/auth/me', {
+          headers: { authorization: `Bearer ${okJson.sessionToken}` },
+        })
+      );
+      expect(bearerMeRes.status).toBe(200);
+      const bearerMeJson = await bearerMeRes.json();
+      expect(bearerMeJson.user.id).toBe('act-user-1');
+      expect(bearerMeJson.discordClientId).toBe('act-client-id');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
   });
 });

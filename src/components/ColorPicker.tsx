@@ -1,23 +1,39 @@
 'use client';
 
 import { Palette } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAppPreferences } from '@/components/AppPreferencesProvider';
 import { cx } from '@/components/ui';
-import { PRESET_COLORS, normalizeHexColor } from '@/lib/colors';
+import { isValidHexColor, PRESET_COLORS, normalizeHexColor } from '@/lib/colors';
 
 interface ColorPickerProps {
   value: string;
   onChange: (color: string) => void;
   size?: 'sm' | 'md';
+  disabledColors?: string[];
 }
 
-export function ColorPicker({ value, onChange, size = 'md' }: ColorPickerProps) {
+export function ColorPicker({
+  value,
+  onChange,
+  size = 'md',
+  disabledColors,
+}: ColorPickerProps) {
   const { t } = useAppPreferences();
   const dim = size === 'sm' ? 'h-6 w-6' : 'h-7 w-7';
   const normalizedValue = normalizeHexColor(value);
   const isPreset = PRESET_COLORS.some((c) => c.toLowerCase() === value.trim().toLowerCase());
   const [hexDraft, setHexDraft] = useState(normalizedValue);
+
+  const takenSet = useMemo(() => {
+    const set = new Set<string>();
+    for (const c of disabledColors || []) {
+      if (isValidHexColor(c)) {
+        set.add(normalizeHexColor(c));
+      }
+    }
+    return set;
+  }, [disabledColors]);
 
   useEffect(() => {
     setHexDraft(normalizeHexColor(value));
@@ -31,28 +47,54 @@ export function ColorPicker({ value, onChange, size = 'md' }: ColorPickerProps) 
     }
   };
 
+  const draftTaken =
+    (isValidHexColor(hexDraft) && takenSet.has(normalizeHexColor(hexDraft))) ||
+    takenSet.has(normalizedValue);
+
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2" role="radiogroup">
         {PRESET_COLORS.map((c) => {
-          const selected = value.trim().toLowerCase() === c.toLowerCase();
+          const normC = c.toLowerCase();
+          const selected = value.trim().toLowerCase() === normC;
+          const taken = takenSet.has(normC);
           return (
             <button
               key={c}
               type="button"
               role="radio"
               aria-checked={selected}
-              aria-label={`Select colour ${c}`}
-              onClick={() => onChange(c)}
+              aria-disabled={taken || undefined}
+              disabled={taken}
+              title={taken ? t('colorAlreadyTaken') : c}
+              aria-label={
+                taken
+                  ? `${c} — ${t('colorAlreadyTaken')}`
+                  : `Select colour ${c}`
+              }
+              onClick={() => {
+                if (!taken) onChange(c);
+              }}
               className={cx(
                 dim,
-                'rounded-full border border-black/15 dark:border-white/20 transition-transform cursor-pointer',
-                selected
-                  ? 'scale-110 ring-2 ring-brand-700 ring-offset-2 ring-offset-white dark:ring-teal-400 dark:ring-offset-[#161d27]'
-                  : 'opacity-85 hover:opacity-100 hover:scale-105'
+                'relative rounded-full border border-black/15 dark:border-white/20 transition-transform overflow-hidden',
+                taken
+                  ? 'opacity-25 cursor-not-allowed'
+                  : selected
+                  ? 'scale-110 ring-2 ring-brand-700 ring-offset-2 ring-offset-white dark:ring-teal-400 dark:ring-offset-[#161d27] cursor-pointer'
+                  : 'opacity-85 hover:opacity-100 hover:scale-105 cursor-pointer'
               )}
               style={{ backgroundColor: c }}
-            />
+            >
+              {taken ? (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 flex items-center justify-center"
+                >
+                  <span className="h-[1.5px] w-full -rotate-45 bg-slate-900/75 dark:bg-white/85" />
+                </span>
+              ) : null}
+            </button>
           );
         })}
       </div>
@@ -88,9 +130,20 @@ export function ColorPicker({ value, onChange, size = 'md' }: ColorPickerProps) 
           onChange={(e) => handleHexChange(e.target.value)}
           aria-label="Hex colour"
           placeholder="#3b82f6"
-          className="h-7 w-24 rounded-lg border border-slate-300 bg-white px-2 font-mono text-xs text-slate-800 focus:border-brand-700 focus:outline-none dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-200 dark:focus:border-teal-500"
+          className={cx(
+            'h-7 w-24 rounded-lg border bg-white px-2 font-mono text-xs text-slate-800 focus:outline-none dark:bg-[#131922] dark:text-slate-200',
+            draftTaken
+              ? 'border-red-500 focus:border-red-600 dark:border-red-500 dark:focus:border-red-400'
+              : 'border-slate-300 focus:border-brand-700 dark:border-[#2c384a] dark:focus:border-teal-500'
+          )}
         />
       </div>
+
+      {draftTaken ? (
+        <p role="alert" className="text-xs font-medium text-red-600 dark:text-red-400">
+          {t('colorAlreadyTaken')}
+        </p>
+      ) : null}
     </div>
   );
 }

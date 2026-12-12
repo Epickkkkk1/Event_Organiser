@@ -37,12 +37,26 @@ export function SignInGate({
 }: SignInGateProps) {
   const pathname = usePathname() || '/';
   const { t } = useAppPreferences();
-  const { discordConfigured, devAuthEnabled, devLogin } = useAuth();
+  const {
+    discordConfigured,
+    devAuthEnabled,
+    devLogin,
+    isDiscordActivity,
+    activityAuthError,
+    retryActivityAuth,
+  } = useAuth();
   const [busyPersona, setBusyPersona] = useState<DevPersona | null>(null);
+  const [retryingActivity, setRetryingActivity] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const targetNext = nextPath || pathname;
   const discordHref = `/api/auth/discord?next=${encodeURIComponent(targetNext)}`;
+
+  const handleRetryActivity = async () => {
+    setRetryingActivity(true);
+    await retryActivityAuth();
+    setRetryingActivity(false);
+  };
 
   const handleDevLogin = async (persona: DevPersona) => {
     setErrorMsg('');
@@ -83,14 +97,36 @@ export function SignInGate({
       ) : null}
 
       <div className="flex flex-col gap-2.5">
-        <a
-          href={discordHref}
-          className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#5865F2] px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#4752C4] active:bg-[#3C45A5]"
-        >
-          <DiscordLogo className="h-4 w-4 shrink-0" />
-          <span>{t('signInWithDiscord')}</span>
-        </a>
+        {isDiscordActivity ? (
+          <Button
+            variant="primary"
+            busy={retryingActivity}
+            onClick={handleRetryActivity}
+            className="min-h-[44px] w-full !bg-[#5865F2] hover:!bg-[#4752C4]"
+          >
+            <DiscordLogo className="h-4 w-4 shrink-0" />
+            <span>
+              {activityAuthError
+                ? t('discordActivityRetryBtn')
+                : t('discordActivityLoading')}
+            </span>
+          </Button>
+        ) : (
+          <a
+            href={discordHref}
+            className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-lg bg-[#5865F2] px-4 py-2.5 text-sm font-semibold text-white shadow-xs transition-colors hover:bg-[#4752C4] active:bg-[#3C45A5]"
+          >
+            <DiscordLogo className="h-4 w-4 shrink-0" />
+            <span>{t('signInWithDiscord')}</span>
+          </a>
+        )}
       </div>
+
+      {isDiscordActivity && activityAuthError ? (
+        <Alert kind="error">
+          {t('discordActivityAuthFailed')} ({activityAuthError})
+        </Alert>
+      ) : null}
 
       {devAuthEnabled ? (
         <div className="space-y-2.5 border-t border-slate-200 pt-3.5 dark:border-[#242e3d]">

@@ -19,6 +19,7 @@ import { ParticipantsTab } from './event/ParticipantsTab';
 import { TopBar } from './event/TopBar';
 import { computeConsensus, ruleCoversCell } from '@/lib/consensus';
 import { SLOT_STEP_MIN, expandSlotsRange, getDateRangeArray, parseCellKey } from '@/lib/dates';
+import { isDiscordActivityContext } from '@/lib/discordActivity';
 import { getBrowserSupabaseClient } from '@/lib/supabaseClient';
 import type {
   ConsensusMatch,
@@ -252,6 +253,15 @@ export function EventWorkspace({
 
       return () => {
         supabase.removeChannel(channel);
+      };
+    }
+
+    if (isDiscordActivityContext()) {
+      const timer = window.setInterval(() => {
+        fetchEvent();
+      }, 10_000);
+      return () => {
+        window.clearInterval(timer);
       };
     }
 
@@ -695,7 +705,7 @@ export function EventWorkspace({
     }
   };
 
-  const executeConfirmKeys = async (keys: string[]) => {
+  const executeConfirmKeys = async (keys: string[], closeModal = true): Promise<boolean> => {
     try {
       const res = await fetch(`/api/events/${eventId}/confirm`, {
         method: 'POST',
@@ -705,15 +715,19 @@ export function EventWorkspace({
       });
       if (!res.ok) {
         showToast(t('toastActionFailed'), 'warning');
-        return;
+        return false;
       }
       const updated = (await res.json()) as EventResponseDTO;
       setData(updated);
       setPreviewMatchId(null);
-      setConfirmSliceCandidate(null);
+      if (closeModal) {
+        setConfirmSliceCandidate(null);
+      }
       showToast(t('toastConfirmed'), 'success');
+      return true;
     } catch {
       showToast(t('toastActionFailed'), 'warning');
+      return false;
     }
   };
 
@@ -723,7 +737,9 @@ export function EventWorkspace({
       data.event.mode === 'timeSlot'
         ? data.event.durationValue * (30 / SLOT_STEP_MIN)
         : data.event.durationValue;
-    if (data.event.durationMode === 'fixed' && match.unitCount > targetUnits) {
+    const needsSliceChoice =
+      data.event.durationMode === 'fixed' && match.unitCount > targetUnits;
+    if (needsSliceChoice || Boolean(data.event.discordGuildId)) {
       setConfirmSliceCandidate(match);
       return;
     }
@@ -1495,7 +1511,7 @@ export function EventWorkspace({
           event={data.event}
           candidate={confirmSliceCandidate}
           onClose={() => setConfirmSliceCandidate(null)}
-          onPickKeys={executeConfirmKeys}
+          onPickKeys={(keys) => executeConfirmKeys(keys, false)}
           onPublished={fetchEvent}
         />
       )}

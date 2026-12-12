@@ -13,7 +13,7 @@ import { POST as publishPost } from '@/app/api/events/[id]/discord/publish/route
 import { POST as syncPost } from '@/app/api/events/[id]/discord/sync/route';
 import { POST as participantsPost } from '@/app/api/events/[id]/participants/route';
 import { PATCH as participantPatch } from '@/app/api/events/[id]/participants/[pid]/route';
-import { GET as eventGet } from '@/app/api/events/[id]/route';
+import { PATCH as eventPatch, GET as eventGet } from '@/app/api/events/[id]/route';
 import { POST as eventsPost } from '@/app/api/events/route';
 import { generateMetadata } from '@/app/e/[id]/page';
 import { SESSION_COOKIE_NAME } from '@/lib/server/auth';
@@ -31,6 +31,7 @@ import {
   parseDiscordEventUrl,
   postConfirmedAnnouncement,
   postOrUpdatePollAnnouncement,
+  syncScheduledEventMetadata,
 } from '@/lib/server/discordApi';
 import { resetDiscordSyncCacheForTests } from '@/lib/server/eventService';
 import type { ConfirmedWindow, EventDTO } from '@/lib/types';
@@ -281,6 +282,66 @@ describe('Discord REST API v10 Client', () => {
       scheduled_end_time: '2026-08-03T13:00:00.000Z',
     });
     expect(calls[1].body.entity_metadata).toBeUndefined();
+  });
+
+  it('syncScheduledEventMetadata preserves Voice entity_type and updates External location', async () => {
+    process.env.DISCORD_BOT_TOKEN = 'bot-tok';
+    const confirmed: ConfirmedWindow = {
+      dateStart: '2026-08-05',
+      dateEnd: '2026-08-05',
+      startMin: 1140,
+      endMin: 1260,
+      keys: ['2026-08-05|1140'],
+      freeCount: 3,
+      respondedCount: 3,
+      busyNames: [],
+    };
+    const ev = makeEvent({
+      title: 'Updated Voice Title',
+      location: 'Main Lobby',
+      description: 'Updated notes',
+    });
+
+    let currentEntityType = 2;
+    const patchBodies: Array<Record<string, unknown>> = [];
+
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (_input, init) => {
+      if (!init?.method || init.method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            id: 'se-meta-1',
+            guild_id: 'guild-1',
+            name: 'Old',
+            scheduled_start_time: '2026-08-05T11:00:00.000Z',
+            status: 1,
+            entity_type: currentEntityType,
+          }),
+          { status: 200 }
+        );
+      }
+      patchBodies.push(JSON.parse(String(init.body)));
+      return new Response(JSON.stringify({ id: 'se-meta-1' }), { status: 200 });
+    });
+
+    await syncScheduledEventMetadata({
+      guildId: 'guild-1',
+      scheduledEventId: 'se-meta-1',
+      event: ev,
+      confirmed,
+      appBaseUrl: 'https://syncslot.test',
+    });
+    expect(patchBodies[0].name).toBe('Updated Voice Title');
+    expect(patchBodies[0].entity_metadata).toBeUndefined();
+
+    currentEntityType = 3;
+    await syncScheduledEventMetadata({
+      guildId: 'guild-1',
+      scheduledEventId: 'se-meta-1',
+      event: ev,
+      confirmed,
+      appBaseUrl: 'https://syncslot.test',
+    });
+    expect(patchBodies[1].entity_metadata).toEqual({ location: 'Main Lobby' });
   });
 
   it('posts confirmed announcement with <t:UNIX:F> timestamp and Link buttons', async () => {
@@ -1164,6 +1225,129 @@ describe('Discord API Routes & Open Graph Metadata', () => {
     );
     expect(consensus.matches).toHaveLength(1);
     expect(consensus.matches[0].dateStart).toBe('2026-12-08');
+  });
+
+  it('pushes confirmed SyncSlot edits to linked Discord Scheduled Event and poll announcement embed', async () => {
+    const hostLogin = await devLoginPost(
+      jsonRequest('http://localhost:3000/api/auth/dev-login', 'POST', { persona: 'host' })
+    );
+    const hostCookie = extractCookiePair(hostLogin, SESSION_COOKIE_NAME)!;
+    process.env.DISCORD_BOT_TOKEN = 'bot-tok';
+    process.env.NEXT_PUBLIC_APP_URL = 'https://syncslot.test';
+
+    const discordRequests: Array<{ url: string; method: string; body?: Record<string, unknown> }> = [];
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method || 'GET';
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      discordRequests.push({ url, method, body });
+
+      if (url === `${DISCORD_API_BASE}/channels/ch-1/messages` && method === 'POST') {
+        return new Response(JSON.stringify({ id: 'msg-sync-1', channel_id: 'ch-1' }), { status: 200 });
+      }
+      if (url === `${DISCORD_API_BASE}/channels/ch-1/messages/msg-sync-1` && method === 'PATCH') {
+        return new Response(JSON.stringify({ id: 'msg-sync-1', channel_id: 'ch-1' }), { status: 200 });
+      }
+      if (url === `${DISCORD_API_BASE}/guilds/dev-guild-1/scheduled-events` && method === 'POST') {
+        return new Response(JSON.stringify({ id: 'se-sync-99' }), { status: 200 });
+      }
+      if (
+        url === `${DISCORD_API_BASE}/guilds/dev-guild-1/scheduled-events/se-sync-99?with_user_count=true` &&
+        method === 'GET'
+      ) {
+        return new Response(
+          JSON.stringify({
+            id: 'se-sync-99',
+            guild_id: 'dev-guild-1',
+            name: 'Game Night',
+            scheduled_start_time: '2026-09-10T11:00:00.000Z',
+            status: 1,
+            entity_type: 3,
+          }),
+          { status: 200 }
+        );
+      }
+      if (
+        url === `${DISCORD_API_BASE}/guilds/dev-guild-1/scheduled-events/se-sync-99` &&
+        method === 'PATCH'
+      ) {
+        return new Response(JSON.stringify({ id: 'se-sync-99' }), { status: 200 });
+      }
+      if (url.includes('/guilds/dev-guild-1/scheduled-events/se-sync-99/users?')) {
+        return new Response(JSON.stringify([]), { status: 200 });
+      }
+      return new Response('Not found', { status: 404 });
+    });
+
+    const createRes = await eventsPost(
+      jsonRequest(
+        'http://localhost:3000/api/events',
+        'POST',
+        {
+          title: 'Game Night',
+          mode: 'dateOnly',
+          searchStart: '2026-09-10',
+          searchEnd: '2026-09-12',
+          durationMode: 'fixed',
+          durationValue: 1,
+          location: 'Room A',
+          discordGuildId: 'dev-guild-1',
+          discordChannelId: 'ch-1',
+        },
+        hostCookie
+      )
+    );
+    const { eventId } = await createRes.json();
+
+    await announcePost(
+      jsonRequest(`http://localhost:3000/api/events/${eventId}/discord/announce`, 'POST', {}, hostCookie),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    await confirmPost(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventId}/confirm`,
+        'POST',
+        { keys: ['2026-09-11'] },
+        hostCookie
+      ),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    await publishPost(
+      jsonRequest(`http://localhost:3000/api/events/${eventId}/discord/publish`, 'POST', {}, hostCookie),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+
+    discordRequests.length = 0;
+
+    const patchRes = await eventPatch(
+      jsonRequest(
+        `http://localhost:3000/api/events/${eventId}`,
+        'PATCH',
+        { title: 'Board Game Marathon', location: 'Cafe Central', description: 'Bring snacks' },
+        hostCookie
+      ),
+      { params: Promise.resolve({ id: eventId }) }
+    );
+    expect(patchRes.status).toBe(200);
+
+    const sePatch = discordRequests.find(
+      (r) =>
+        r.url === `${DISCORD_API_BASE}/guilds/dev-guild-1/scheduled-events/se-sync-99` &&
+        r.method === 'PATCH'
+    );
+    expect(sePatch?.body?.name).toBe('Board Game Marathon');
+    expect(sePatch?.body?.entity_metadata).toEqual({ location: 'Cafe Central' });
+    expect(String(sePatch?.body?.description)).toContain('Bring snacks');
+
+    const msgPatch = discordRequests.find(
+      (r) =>
+        r.url === `${DISCORD_API_BASE}/channels/ch-1/messages/msg-sync-1` &&
+        r.method === 'PATCH'
+    );
+    expect(msgPatch).toBeDefined();
+    expect((msgPatch?.body?.embeds as Array<{ title?: string }>)[0]?.title).toBe(
+      'Board Game Marathon'
+    );
   });
 });
 

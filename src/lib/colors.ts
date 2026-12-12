@@ -17,6 +17,10 @@ export const PRESET_COLORS = [
   '#ec4899', // Pink
 ] as const;
 
+export function isValidHexColor(val: string | null | undefined): boolean {
+  return typeof val === 'string' && /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(val.trim());
+}
+
 export function normalizeHexColor(val: string): string {
   const trimmed = (val || '').trim();
   if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) {
@@ -31,8 +35,23 @@ export function normalizeHexColor(val: string): string {
   return '#3b82f6';
 }
 
+function hslToHex(h: number, s: number, l: number): string {
+  const hue = ((h % 360) + 360) % 360;
+  const sat = Math.max(0, Math.min(100, s)) / 100;
+  const light = Math.max(0, Math.min(100, l)) / 100;
+  const a = sat * Math.min(light, 1 - light);
+  const f = (n: number) => {
+    const k = (n + hue / 30) % 12;
+    const color = light - a * Math.max(Math.min(k - 3, 9 - k, 1), -1);
+    return Math.round(255 * color)
+      .toString(16)
+      .padStart(2, '0');
+  };
+  return `#${f(0)}${f(8)}${f(4)}`.toLowerCase();
+}
+
 export function pickNextUnusedColor(usedColors: string[]): string {
-  const normalized = new Set(usedColors.map((c) => c.toLowerCase()));
+  const normalized = new Set(usedColors.filter(isValidHexColor).map(normalizeHexColor));
   for (const color of PRESET_COLORS) {
     if (!normalized.has(color.toLowerCase())) {
       return color;
@@ -51,29 +70,40 @@ function stableHash(str: string): number {
 }
 
 /**
- * Pick the least-used preset color among shared-server peers,
- * tie-broken deterministically by userId.
+ * Pick a guaranteed unique preset color (falling back to distinct HSL-spaced hex values
+ * if all presets are occupied), tie-broken deterministically by userId.
  */
-export function assignInitialAccountColor(userId: string, peerColors: string[]): string {
-  const counts = new Map<string, number>();
-  for (const preset of PRESET_COLORS) {
-    counts.set(preset.toLowerCase(), 0);
-  }
-  for (const raw of peerColors) {
-    const norm = normalizeHexColor(raw);
-    if (counts.has(norm)) {
-      counts.set(norm, (counts.get(norm) ?? 0) + 1);
+export function pickUniqueAccountColor(userId: string, takenColors: Iterable<string>): string {
+  const taken = new Set<string>();
+  for (const raw of takenColors) {
+    if (isValidHexColor(raw)) {
+      taken.add(normalizeHexColor(raw));
     }
   }
 
-  let minCount = Infinity;
-  for (const c of counts.values()) {
-    if (c < minCount) minCount = c;
+  const unusedPresets = PRESET_COLORS.filter((c) => !taken.has(c.toLowerCase()));
+  if (unusedPresets.length > 0) {
+    return unusedPresets[stableHash(userId) % unusedPresets.length];
   }
 
-  const candidates = PRESET_COLORS.filter(
-    (c) => (counts.get(c.toLowerCase()) ?? 0) === minCount
-  );
-  if (candidates.length === 0) return PRESET_COLORS[0];
-  return candidates[stableHash(userId) % candidates.length];
+  const baseHue = stableHash(userId) % 360;
+  const lightnessSteps = [54, 44, 62];
+  for (let step = 0; step < 720; step++) {
+    const hue = (baseHue + step * 137.508) % 360;
+    const lightness = lightnessSteps[step % lightnessSteps.length];
+    const candidate = hslToHex(hue, 72, lightness);
+    if (!taken.has(candidate)) {
+      return candidate;
+    }
+  }
+
+  return PRESET_COLORS[stableHash(userId) % PRESET_COLORS.length];
+}
+
+/**
+ * Pick an unused preset color among shared-server peers,
+ * tie-broken deterministically by userId.
+ */
+export function assignInitialAccountColor(userId: string, peerColors: string[]): string {
+  return pickUniqueAccountColor(userId, peerColors);
 }

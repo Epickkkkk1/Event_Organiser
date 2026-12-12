@@ -210,9 +210,32 @@ export function AppShell({ children }: { children: ReactNode }) {
         </div>
       </header>
 
-      <main id="main" className={cx(SHELL_WIDTH, 'flex-1 py-5 pb-24 md:py-6 md:pb-8')}>
+      <main id="main" className={cx(SHELL_WIDTH, 'flex-1 py-5 md:py-6')}>
         {children}
       </main>
+
+      <footer
+        className={cx(
+          SHELL_WIDTH,
+          'py-4 pb-24 md:pb-6 border-t border-slate-200/70 dark:border-[#242e3d]/70 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400'
+        )}
+      >
+        <span>SyncSlot</span>
+        <div className="flex items-center gap-4">
+          <Link
+            href="/privacy"
+            className="hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+          >
+            {t('privacyPolicyLink')}
+          </Link>
+          <Link
+            href="/terms"
+            className="hover:text-slate-800 dark:hover:text-slate-200 transition-colors"
+          >
+            {t('termsOfServiceLink')}
+          </Link>
+        </div>
+      </footer>
 
       <nav
         aria-label="Mobile navigation"

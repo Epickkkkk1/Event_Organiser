@@ -771,6 +771,18 @@ const supabaseRepo: EventRepository = {
     return Array.from(byId.values()).sort((a, b) => b.updated_at - a.updated_at);
   },
 
+  async listEventsByGuild(guildId) {
+    if (!guildId) return [];
+    const sb = getAdminClient();
+    const { data, error } = await sb
+      .from('events')
+      .select('*')
+      .eq('discord_guild_id', guildId)
+      .order('updated_at', { ascending: false });
+    if (error) throw new Error(`Supabase listEventsByGuild failed: ${error.message}`);
+    return (data || []).map((raw) => normalizeEventRow(raw as Record<string, unknown>));
+  },
+
   async listConfirmedEventsForUserIds(userIds) {
     const uniqueIds = [...new Set(userIds.filter((id) => typeof id === 'string' && id.length > 0))];
     if (uniqueIds.length === 0) return [];

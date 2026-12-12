@@ -426,6 +426,12 @@ export const I18N: Record<Lang, Record<string, string>> = {
     routinePeriodUntil: 'Until {date}',
     clearDateBtn: 'Clear',
     toastRoutineDateRangeInvalid: 'End date must be on or after start date',
+    colorAlreadyTaken: 'Colour is already taken',
+    privacyPolicyLink: 'Privacy Policy',
+    termsOfServiceLink: 'Terms of Service',
+    discordActivityLoading: 'Connecting to Discord...',
+    discordActivityAuthFailed: 'Could not sign in via Discord Activity.',
+    discordActivityRetryBtn: 'Retry',
   },
   zh: {
     appName: 'SyncSlot',
@@ -852,6 +858,12 @@ export const I18N: Record<Lang, Record<string, string>> = {
     routinePeriodUntil: '至 {date}',
     clearDateBtn: '清除',
     toastRoutineDateRangeInvalid: '結束日期不可早於開始日期',
+    colorAlreadyTaken: '此顏色已被使用',
+    privacyPolicyLink: '私隱政策',
+    termsOfServiceLink: '服務條款',
+    discordActivityLoading: '正在連接 Discord...',
+    discordActivityAuthFailed: '無法透過 Discord 活動登入。',
+    discordActivityRetryBtn: '重試',
   },
 };
 

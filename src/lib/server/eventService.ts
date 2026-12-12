@@ -1,6 +1,12 @@
 import { nanoid } from 'nanoid';
 import { busyBlockCoversCell, getParticipantCellInfo, validateEventDatesAndDuration } from '../consensus';
-import { assignInitialAccountColor, normalizeHexColor, PRESET_COLORS } from '../colors';
+import {
+  assignInitialAccountColor,
+  isValidHexColor,
+  normalizeHexColor,
+  pickUniqueAccountColor,
+  PRESET_COLORS,
+} from '../colors';
 import { addDays, diffDays, getWeekdayMon0, parseCellKey, SLOT_STEP_MIN } from '../dates';
 import type {
   ConfirmedWindow,
@@ -32,6 +38,8 @@ import {
   deleteScheduledEvent,
   isDiscordBotConfigured,
   listScheduledEventUsers,
+  postOrUpdatePollAnnouncement,
+  syncScheduledEventMetadata,
 } from './discordApi';
 import { ServiceError } from './errors';
 import type {
@@ -93,21 +101,82 @@ export function toUserDTO(row: UserRow): UserDTO {
   };
 }
 
+export async function reconcilePeerAccountColors(
+  repo: EventRepository,
+  viewerUserId: string,
+  guildIds: string[]
+): Promise<{ users: UserRow[]; takenByOthers: string[] }> {
+  const peers = await repo.listUsersSharingGuilds(viewerUserId, guildIds);
+  const sorted = [...peers].sort(
+    (a, b) => (a.created_at - b.created_at) || a.id.localeCompare(b.id)
+  );
+
+  const used = new Set<string>();
+  const reconciledById = new Map<string, UserRow>();
+
+  for (const u of sorted) {
+    const valid = isValidHexColor(u.default_color);
+    const norm = valid ? normalizeHexColor(u.default_color!) : '';
+    if (norm && !used.has(norm)) {
+      used.add(norm);
+      if (u.default_color !== norm) {
+        const now = Date.now();
+        await repo.updateUserDefaultColor(u.id, norm, now);
+        reconciledById.set(u.id, { ...u, default_color: norm, updated_at: now });
+      } else {
+        reconciledById.set(u.id, u);
+      }
+    } else {
+      const nextColor = pickUniqueAccountColor(u.id, used);
+      used.add(nextColor);
+      const now = Date.now();
+      await repo.updateUserDefaultColor(u.id, nextColor, now);
+      const affected = await repo.updateParticipantColorByDiscordUser(u.id, nextColor, now);
+      if (affected.length > 0) {
+        await Promise.all(affected.map((eid) => repo.notifyEventUpdated(eid)));
+      }
+      reconciledById.set(u.id, { ...u, default_color: nextColor, updated_at: now });
+    }
+  }
+
+  const reconciledUsers = peers.map((p) => reconciledById.get(p.id) ?? p);
+  const takenSet = new Set<string>();
+  for (const u of reconciledUsers) {
+    if (u.id !== viewerUserId && isValidHexColor(u.default_color)) {
+      takenSet.add(normalizeHexColor(u.default_color!));
+    }
+  }
+
+  return {
+    users: reconciledUsers,
+    takenByOthers: [...takenSet].sort(),
+  };
+}
+
 export async function ensureUserAccountColor(
   repo: EventRepository,
   user: UserRow,
   guildIds?: string[]
 ): Promise<string> {
-  if (user.default_color && user.default_color.trim()) {
-    return normalizeHexColor(user.default_color);
-  }
   const effectiveGuildIds =
     guildIds ?? parseUserGuildsJson(user.guilds_json).map((g) => g.id);
-  const peers = await repo.listUsersSharingGuilds(user.id, effectiveGuildIds);
-  const peerColors = peers
-    .filter((u) => u.id !== user.id && u.default_color)
-    .map((u) => u.default_color!);
-  const assigned = assignInitialAccountColor(user.id, peerColors);
+  const { users, takenByOthers } = await reconcilePeerAccountColors(
+    repo,
+    user.id,
+    effectiveGuildIds
+  );
+  const self = users.find((u) => u.id === user.id);
+  if (self && isValidHexColor(self.default_color)) {
+    return normalizeHexColor(self.default_color!);
+  }
+  const takenSet = new Set(takenByOthers);
+  if (isValidHexColor(user.default_color)) {
+    const norm = normalizeHexColor(user.default_color!);
+    if (!takenSet.has(norm)) {
+      return norm;
+    }
+  }
+  const assigned = pickUniqueAccountColor(user.id, takenSet);
   await repo.updateUserDefaultColor(user.id, assigned, Date.now());
   return assigned;
 }
@@ -951,6 +1020,54 @@ export async function getAuthorizedEvent(eventId: string, auth: ViewerAuth): Pro
   return buildSanitizedEvent(repo, rawEvent, auth, resolvedGuilds);
 }
 
+async function bestEffortSyncDiscordOutbound(
+  state: EventResponseDTO,
+  appBaseUrl: string | undefined,
+  opts: { syncScheduledEvent?: boolean; syncAnnouncement?: boolean }
+): Promise<void> {
+  if (!appBaseUrl || !isDiscordBotConfigured()) return;
+
+  if (
+    opts.syncScheduledEvent &&
+    state.event.status === 'confirmed' &&
+    state.event.confirmed &&
+    state.event.discordGuildId &&
+    state.event.discordScheduledEventId
+  ) {
+    try {
+      await syncScheduledEventMetadata({
+        guildId: state.event.discordGuildId,
+        scheduledEventId: state.event.discordScheduledEventId,
+        event: state.event,
+        confirmed: state.event.confirmed,
+        appBaseUrl,
+      });
+    } catch (err) {
+      console.warn('Best-effort Discord scheduled event metadata sync failed:', err);
+    }
+  }
+
+  if (
+    opts.syncAnnouncement &&
+    state.event.discordChannelId &&
+    state.event.discordAnnouncementMessageId
+  ) {
+    const respondedCount = state.participants.filter((p) => p.status === 'responded').length;
+    try {
+      await postOrUpdatePollAnnouncement({
+        channelId: state.event.discordChannelId,
+        messageId: state.event.discordAnnouncementMessageId,
+        event: state.event,
+        appBaseUrl,
+        respondedCount,
+        totalCount: state.participants.length,
+      });
+    } catch (err) {
+      console.warn('Best-effort Discord poll announcement refresh failed:', err);
+    }
+  }
+}
+
 export async function updateEvent(
   eventId: string,
   auth: string | null | undefined | ViewerAuth,
@@ -970,7 +1087,8 @@ export async function updateEvent(
     discordGuildName?: string | null;
     restrictToGuild?: boolean;
     discordChannelId?: string | null;
-  }
+  },
+  appBaseUrl?: string
 ): Promise<EventResponseDTO> {
   const viewerAuth = normalizeViewerAuth(auth);
   const repo = await getRepo();
@@ -1077,13 +1195,19 @@ export async function updateEvent(
   });
 
   await repo.notifyEventUpdated(eventId);
-  return (await getSanitizedEvent(eventId, viewerAuth))!;
+  const fresh = (await getSanitizedEvent(eventId, viewerAuth))!;
+  await bestEffortSyncDiscordOutbound(fresh, appBaseUrl, {
+    syncScheduledEvent: true,
+    syncAnnouncement: true,
+  });
+  return fresh;
 }
 
 export async function confirmEvent(
   eventId: string,
   auth: string | null | undefined | ViewerAuth,
-  keys: string[]
+  keys: string[],
+  appBaseUrl?: string
 ): Promise<EventResponseDTO> {
   const viewerAuth = normalizeViewerAuth(auth);
   const repo = await getRepo();
@@ -1144,12 +1268,17 @@ export async function confirmEvent(
 
   await repo.updateEventConfirmed(eventId, 'confirmed', JSON.stringify(confirmed), Date.now());
   await repo.notifyEventUpdated(eventId);
-  return (await getSanitizedEvent(eventId, viewerAuth))!;
+  const fresh = (await getSanitizedEvent(eventId, viewerAuth))!;
+  await bestEffortSyncDiscordOutbound(fresh, appBaseUrl, {
+    syncAnnouncement: true,
+  });
+  return fresh;
 }
 
 export async function unlockEvent(
   eventId: string,
-  auth: string | null | undefined | ViewerAuth
+  auth: string | null | undefined | ViewerAuth,
+  appBaseUrl?: string
 ): Promise<EventResponseDTO> {
   const viewerAuth = normalizeViewerAuth(auth);
   const repo = await getRepo();
@@ -1179,7 +1308,11 @@ export async function unlockEvent(
   }
 
   await repo.notifyEventUpdated(eventId);
-  return (await getSanitizedEvent(eventId, viewerAuth))!;
+  const fresh = (await getSanitizedEvent(eventId, viewerAuth))!;
+  await bestEffortSyncDiscordOutbound(fresh, appBaseUrl, {
+    syncAnnouncement: true,
+  });
+  return fresh;
 }
 
 function isUniqueConstraintError(err: unknown): boolean {

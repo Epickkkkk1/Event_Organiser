@@ -4,7 +4,7 @@ import path from 'node:path';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import { DatabaseSync } from 'node:sqlite';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
-import { PRESET_COLORS, assignInitialAccountColor } from '@/lib/colors';
+import { PRESET_COLORS, assignInitialAccountColor, pickUniqueAccountColor } from '@/lib/colors';
 import {
   SESSION_COOKIE_NAME,
   createSessionCookieValue,
@@ -16,7 +16,7 @@ import {
 } from '@/lib/server/auth';
 import { getDb } from '@/lib/server/db';
 import { ServiceError } from '@/lib/server/errors';
-import { isSupabaseConfigured } from '@/lib/server/eventService';
+import { isSupabaseConfigured, reconcilePeerAccountColors } from '@/lib/server/eventService';
 import { getSqliteRepo } from '@/lib/server/sqliteRepo';
 import { getSupabaseRepo } from '@/lib/server/supabaseRepo';
 
@@ -45,6 +45,24 @@ describe('Auth Session & Config Helpers', () => {
       },
     });
     expect(getSessionFromRequest(req)?.userId).toBe('discord-123');
+
+    // Authorization: Bearer fallback authenticates Activity requests without cookies
+    const bearerReq = new Request('http://localhost/api/auth/me', {
+      headers: {
+        authorization: `Bearer ${cookieVal}`,
+      },
+    });
+    expect(getSessionFromRequest(bearerReq)?.userId).toBe('discord-123');
+
+    // Rejects tampered or expired Bearer tokens
+    const [bEnc, bSig] = cookieVal.split('.');
+    expect(
+      getSessionFromRequest(
+        new Request('http://localhost/api/auth/me', {
+          headers: { authorization: `Bearer ${bEnc.slice(0, -1)}X.${bSig}` },
+        })
+      )
+    ).toBeNull();
 
     // Tampered payload
     const [enc, sig] = cookieVal.split('.');
@@ -516,6 +534,63 @@ describe('SQLite Migration & Auth Repository Methods', () => {
     expect((await repo.getParticipantByDiscordUser('ev-hosted', 'du-1'))?.color).toBe('#22d3ee');
     expect((await repo.getParticipantByDiscordUser('ev-confirmed-color', 'du-1'))?.color).toBe('#22d3ee');
     expect((await repo.getParticipantByDiscordUser('ev-confirmed-color', 'du-other'))?.color).toBe('#10b981');
+
+    // pickUniqueAccountColor generates non-colliding hex colors even when all 16 presets are taken
+    const overflowColor = pickUniqueAccountColor('du-overflow-17', PRESET_COLORS);
+    expect(overflowColor).toMatch(/^#[0-9a-f]{6}$/);
+    expect(PRESET_COLORS.map((c) => c.toLowerCase())).not.toContain(overflowColor);
+
+    // reconcilePeerAccountColors keeps earliest user (created_at) and reassigns newer duplicate + propagates to events
+    await repo.upsertUser({
+      id: 'dup-early',
+      username: 'dup_early',
+      global_name: 'Dup Early',
+      avatar_url: null,
+      default_color: '#3b82f6',
+      guilds_json: JSON.stringify([{ id: 'guild-reconcile', name: 'R', icon: null, permissions: '0' }]),
+      created_at: 1000,
+      updated_at: 1000,
+    });
+    await repo.upsertUser({
+      id: 'dup-late',
+      username: 'dup_late',
+      global_name: 'Dup Late',
+      avatar_url: null,
+      default_color: '#3b82f6',
+      guilds_json: JSON.stringify([{ id: 'guild-reconcile', name: 'R', icon: null, permissions: '0' }]),
+      created_at: 2000,
+      updated_at: 2000,
+    });
+    await repo.insertParticipant({
+      id: 'p-dup-late',
+      event_id: 'ev-confirmed-color',
+      name: 'Dup Late',
+      color: '#3b82f6',
+      status: 'responded',
+      required_by_host: 0,
+      pin_hash: null,
+      edit_tokens_json: '[]',
+      manual_busy_json: '[]',
+      discord_user_id: 'dup-late',
+      avatar_url: null,
+      created_at: 2000,
+    });
+
+    const rec1 = await reconcilePeerAccountColors(repo, 'dup-late', ['guild-reconcile']);
+    const earlyAfter = rec1.users.find((u) => u.id === 'dup-early');
+    const lateAfter = rec1.users.find((u) => u.id === 'dup-late');
+    expect(earlyAfter?.default_color).toBe('#3b82f6');
+    expect(lateAfter?.default_color).toMatch(/^#[0-9a-f]{6}$/);
+    expect(lateAfter?.default_color).not.toBe('#3b82f6');
+    expect(rec1.takenByOthers).toContain('#3b82f6');
+    expect(rec1.takenByOthers).not.toContain(lateAfter?.default_color);
+    expect((await repo.getParticipantByDiscordUser('ev-confirmed-color', 'dup-late'))?.color).toBe(
+      lateAfter?.default_color
+    );
+
+    // Idempotent on subsequent run
+    const rec2 = await reconcilePeerAccountColors(repo, 'dup-late', ['guild-reconcile']);
+    expect(rec2.users.find((u) => u.id === 'dup-late')?.default_color).toBe(lateAfter?.default_color);
   });
 });
 

@@ -1,5 +1,5 @@
 import { NextResponse } from 'next/server';
-import { normalizeHexColor } from '@/lib/colors';
+import { isValidHexColor, normalizeHexColor } from '@/lib/colors';
 import {
   filterAllowedGuilds,
   getSessionFromRequest,
@@ -8,8 +8,8 @@ import {
   parseUserGuildsJson,
 } from '@/lib/server/auth';
 import {
-  ensureUserAccountColor,
   getRepo,
+  reconcilePeerAccountColors,
   ServiceError,
   toUserDTO,
 } from '@/lib/server/eventService';
@@ -24,6 +24,7 @@ export async function GET(req: Request) {
     const session = getSessionFromRequest(req);
     let user: AuthMeDTO['user'] = null;
     let guilds: AuthMeDTO['guilds'] = session?.guilds ?? [];
+    let takenColors: string[] = [];
 
     if (session) {
       const repo = await getRepo();
@@ -34,18 +35,22 @@ export async function GET(req: Request) {
           guilds = dbGuilds;
         }
         const allowedGuildIds = filterAllowedGuilds(guilds).map((g) => g.id);
-        if (!row.default_color || !row.default_color.trim()) {
-          const assigned = await ensureUserAccountColor(repo, row, allowedGuildIds);
-          user = toUserDTO({ ...row, default_color: assigned });
-        } else {
-          user = toUserDTO(row);
-        }
+        const { users: reconciled, takenByOthers } = await reconcilePeerAccountColors(
+          repo,
+          session.userId,
+          allowedGuildIds
+        );
+        takenColors = takenByOthers;
+        const reconciledSelf = reconciled.find((u) => u.id === session.userId) ?? row;
+        user = toUserDTO(reconciledSelf);
       }
     }
 
     const payload: AuthMeDTO = {
       user,
       guilds: filterAllowedGuilds(guilds),
+      takenColors,
+      discordClientId: process.env.DISCORD_CLIENT_ID?.trim() || null,
       discordConfigured: isDiscordOAuthConfigured(),
       devAuthEnabled: isDevAuthEnabled(),
     };
@@ -61,7 +66,7 @@ export async function PATCH(req: Request) {
     const body = (await req.json()) as { defaultColor?: unknown };
     const rawColor = typeof body?.defaultColor === 'string' ? body.defaultColor.trim() : '';
 
-    if (!rawColor || !/^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(rawColor)) {
+    if (!isValidHexColor(rawColor)) {
       throw new ServiceError(400, 'INVALID_COLOR', 'defaultColor must be a valid hex color');
     }
 
@@ -70,6 +75,20 @@ export async function PATCH(req: Request) {
     const existing = await repo.getUserById(session.userId);
     if (!existing) {
       throw new ServiceError(401, 'UNAUTHENTICATED', 'User profile not found; please sign in again');
+    }
+
+    const dbGuilds = parseUserGuildsJson(existing.guilds_json);
+    const effectiveGuilds = filterAllowedGuilds(
+      dbGuilds.length > 0 ? dbGuilds : session.guilds
+    );
+    const { takenByOthers } = await reconcilePeerAccountColors(
+      repo,
+      session.userId,
+      effectiveGuilds.map((g) => g.id)
+    );
+
+    if (takenByOthers.includes(normalizedColor)) {
+      throw new ServiceError(409, 'COLOR_ALREADY_TAKEN', 'Colour is already taken');
     }
 
     const now = Date.now();
@@ -82,7 +101,10 @@ export async function PATCH(req: Request) {
     await Promise.all(affectedEventIds.map((eid) => repo.notifyEventUpdated(eid)));
     const updated = await repo.getUserById(session.userId);
 
-    return NextResponse.json({ user: updated ? toUserDTO(updated) : toUserDTO(existing) });
+    return NextResponse.json({
+      user: updated ? toUserDTO(updated) : toUserDTO(existing),
+      takenColors: takenByOthers,
+    });
   } catch (err) {
     return handleRouteError(err);
   }

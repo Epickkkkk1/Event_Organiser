@@ -12,7 +12,7 @@ interface ConfirmSliceModalProps {
   event: EventWithDiscord;
   candidate: ConsensusMatch;
   onClose: () => void;
-  onPickKeys: (keys: string[]) => void | Promise<void>;
+  onPickKeys: (keys: string[]) => boolean | void | Promise<boolean | void>;
   onPublished?: () => void | Promise<void>;
 }
 
@@ -26,12 +26,16 @@ export function ConfirmSliceModal({
   const { lang, t } = useAppPreferences();
   const [botConfigured, setBotConfigured] = useState(false);
   const [guildInfo, setGuildInfo] = useState<DiscordGuildChannels | null>(null);
-  const [publishDiscordEvent, setPublishDiscordEvent] = useState(false);
+  const [publishDiscordEvent, setPublishDiscordEvent] = useState(
+    !event.discordScheduledEventId
+  );
   const [voiceChannelId, setVoiceChannelId] = useState('');
   const [postAnnouncement, setPostAnnouncement] = useState(Boolean(event.discordChannelId));
   const [submitting, setSubmitting] = useState(false);
 
   const K = event.mode === 'timeSlot' ? event.durationValue * (30 / SLOT_STEP_MIN) : event.durationValue;
+  const hasMultipleSlices =
+    event.durationMode === 'fixed' && candidate.keys.length > K;
   const slices: { idx: number; label: string; keys: string[] }[] = [];
 
   useEffect(() => {
@@ -71,7 +75,10 @@ export function ConfirmSliceModal({
     if (submitting) return;
     setSubmitting(true);
     try {
-      await onPickKeys(keys);
+      const result = await onPickKeys(keys);
+      if (result === false) {
+        return;
+      }
       if (botConfigured && event.discordGuildId && publishDiscordEvent) {
         const res = await fetch(`/api/events/${event.id}/discord/publish`, {
           method: 'POST',
@@ -88,6 +95,7 @@ export function ConfirmSliceModal({
           await onPublished();
         }
       }
+      onClose();
     } finally {
       setSubmitting(false);
     }
@@ -121,7 +129,7 @@ export function ConfirmSliceModal({
       >
         <div className="flex items-center justify-between gap-2">
           <h3 id="confirm-slice-title" className="text-base font-semibold text-slate-900 dark:text-slate-100">
-            {t('chooseSliceTitle')}
+            {hasMultipleSlices ? t('chooseSliceTitle') : `${t('confirmBtn')} · ${candidate.title}`}
           </h3>
           <button
             type="button"
@@ -133,9 +141,15 @@ export function ConfirmSliceModal({
           </button>
         </div>
 
-        <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-          {t('chooseSliceDesc', { title: candidate.title })}
-        </p>
+        {hasMultipleSlices ? (
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+            {t('chooseSliceDesc', { title: candidate.title })}
+          </p>
+        ) : (
+          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-400">
+            {candidate.subLabel}
+          </p>
+        )}
 
         {botConfigured && guildInfo ? (
           <div className="space-y-2.5 rounded-xl border border-slate-200 bg-slate-50/70 p-3 text-xs dark:border-[#242e3d] dark:bg-[#131922]">
@@ -202,25 +216,38 @@ export function ConfirmSliceModal({
         ) : null}
 
         <div className="space-y-2 max-h-64 overflow-y-auto pr-1 text-xs sm:text-sm">
-          {slices.map((s) => (
+          {hasMultipleSlices ? (
+            <>
+              {slices.map((s) => (
+                <button
+                  key={s.idx}
+                  type="button"
+                  disabled={submitting}
+                  onClick={() => handleConfirmSlice(s.keys)}
+                  className="tap w-full text-left px-3.5 py-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:border-brand-600 hover:bg-brand-50/50 font-medium text-slate-900 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:hover:border-teal-500 dark:hover:bg-teal-950/30 transition-colors cursor-pointer disabled:opacity-50"
+                >
+                  {s.label}
+                </button>
+              ))}
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => handleConfirmSlice(candidate.keys)}
+                className="tap w-full text-left px-3.5 py-2.5 rounded-lg border border-brand-600 bg-brand-50 text-brand-800 hover:bg-brand-100/70 font-semibold dark:border-teal-600 dark:bg-teal-950/40 dark:text-teal-300 dark:hover:bg-teal-950/60 transition-colors cursor-pointer disabled:opacity-50"
+              >
+                {t('lockFullStretch', { title: candidate.title })}
+              </button>
+            </>
+          ) : (
             <button
-              key={s.idx}
               type="button"
               disabled={submitting}
-              onClick={() => handleConfirmSlice(s.keys)}
-              className="tap w-full text-left px-3.5 py-2.5 rounded-lg border border-slate-200 bg-slate-50 hover:border-brand-600 hover:bg-brand-50/50 font-medium text-slate-900 dark:border-[#2c384a] dark:bg-[#131922] dark:text-slate-100 dark:hover:border-teal-500 dark:hover:bg-teal-950/30 transition-colors cursor-pointer disabled:opacity-50"
+              onClick={() => handleConfirmSlice(candidate.keys)}
+              className="tap w-full text-center px-3.5 py-2.5 rounded-lg border border-brand-600 bg-brand-700 text-white hover:bg-brand-800 font-semibold dark:border-teal-500 dark:bg-teal-600 dark:hover:bg-teal-500 transition-colors cursor-pointer disabled:opacity-50"
             >
-              {s.label}
+              {t('confirmBtn')} · {candidate.title}
             </button>
-          ))}
-          <button
-            type="button"
-            disabled={submitting}
-            onClick={() => handleConfirmSlice(candidate.keys)}
-            className="tap w-full text-left px-3.5 py-2.5 rounded-lg border border-brand-600 bg-brand-50 text-brand-800 hover:bg-brand-100/70 font-semibold dark:border-teal-600 dark:bg-teal-950/40 dark:text-teal-300 dark:hover:bg-teal-950/60 transition-colors cursor-pointer disabled:opacity-50"
-          >
-            {t('lockFullStretch', { title: candidate.title })}
-          </button>
+          )}
         </div>
       </Card>
     </div>

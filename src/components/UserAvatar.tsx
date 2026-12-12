@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import { cx } from '@/components/ui';
+import { resolveActivityAvatarUrl } from '@/lib/discordActivity';
 
 interface UserAvatarProps {
   avatarUrl?: string | null;
@@ -28,11 +29,12 @@ export function UserAvatar({
   const [imgError, setImgError] = useState(false);
   const label = (name || '?').trim();
   const initial = label ? label.slice(0, 1).toUpperCase() : '?';
+  const resolvedAvatarUrl = resolveActivityAvatarUrl(avatarUrl);
 
-  if (avatarUrl && !imgError) {
+  if (resolvedAvatarUrl && !imgError) {
     return (
       <img
-        src={avatarUrl}
+        src={resolvedAvatarUrl}
         alt={label}
         referrerPolicy="no-referrer"
         onError={() => setImgError(true)}

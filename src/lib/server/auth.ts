@@ -171,22 +171,32 @@ export function parseSessionCookieValue(value: string | null | undefined): Sessi
 
 export function getSessionFromRequest(req: Request): SessionPayload | null {
   const cookieHeader = req.headers.get('cookie');
-  if (!cookieHeader) return null;
-
-  const pairs = cookieHeader.split(';');
-  for (const pair of pairs) {
-    const eqIdx = pair.indexOf('=');
-    if (eqIdx === -1) continue;
-    const name = pair.slice(0, eqIdx).trim();
-    if (name !== SESSION_COOKIE_NAME) continue;
-    let rawValue = pair.slice(eqIdx + 1).trim();
-    try {
-      rawValue = decodeURIComponent(rawValue);
-    } catch {
-      // keep rawValue if not URL-encoded
+  if (cookieHeader) {
+    const pairs = cookieHeader.split(';');
+    for (const pair of pairs) {
+      const eqIdx = pair.indexOf('=');
+      if (eqIdx === -1) continue;
+      const name = pair.slice(0, eqIdx).trim();
+      if (name !== SESSION_COOKIE_NAME) continue;
+      let rawValue = pair.slice(eqIdx + 1).trim();
+      try {
+        rawValue = decodeURIComponent(rawValue);
+      } catch {
+        // keep rawValue if not URL-encoded
+      }
+      const parsedCookie = parseSessionCookieValue(rawValue);
+      if (parsedCookie) return parsedCookie;
     }
-    return parseSessionCookieValue(rawValue);
   }
+
+  const authHeader = req.headers.get('authorization');
+  if (authHeader) {
+    const match = /^Bearer\s+(.+)$/i.exec(authHeader.trim());
+    if (match && match[1]) {
+      return parseSessionCookieValue(match[1].trim());
+    }
+  }
+
   return null;
 }
 

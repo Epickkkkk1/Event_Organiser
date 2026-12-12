@@ -567,6 +567,15 @@ const sqliteRepo: EventRepository = {
     return toPlainAll(rows);
   },
 
+  async listEventsByGuild(guildId) {
+    if (!guildId) return [];
+    const db = getDb();
+    const rows = db
+      .prepare('SELECT * FROM events WHERE discord_guild_id = ? ORDER BY updated_at DESC')
+      .all(guildId) as unknown as EventRow[];
+    return toPlainAll(rows);
+  },
+
   async listConfirmedEventsForUserIds(userIds) {
     const uniqueIds = [...new Set(userIds.filter((id) => typeof id === 'string' && id.length > 0))];
     if (uniqueIds.length === 0) return [];

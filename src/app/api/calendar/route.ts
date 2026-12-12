@@ -5,6 +5,7 @@ import { isDiscordBotConfigured } from '@/lib/server/discordApi';
 import {
   getConfirmedEventBusyBlocksByUser,
   getRepo,
+  reconcilePeerAccountColors,
   resolveSessionGuilds,
   syncDiscordInterestedUsers,
   toUserBusyBlockDTO,
@@ -93,7 +94,11 @@ export async function GET(req: Request) {
       }
     }
 
-    const userRows = await repo.listUsersSharingGuilds(session.userId, guildIds);
+    const { users: userRows } = await reconcilePeerAccountColors(
+      repo,
+      session.userId,
+      guildIds
+    );
 
     const userIds = userRows.map((u) => u.id);
     const [allRoutines, allBusyBlocks] = await Promise.all([

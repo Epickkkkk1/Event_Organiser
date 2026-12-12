@@ -4,6 +4,7 @@ import {
   handleRouteError,
   readAuthContext,
   requireSessionFromRequest,
+  resolveAppBaseUrl,
 } from '@/lib/server/http';
 
 export const runtime = 'nodejs';
@@ -15,7 +16,7 @@ export async function POST(req: Request, context: { params: Promise<{ id: string
     const session = requireSessionFromRequest(req);
     const { hostToken } = readAuthContext(req);
     const body = await req.json();
-    const updated = await confirmEvent(id, { session, hostToken }, body.keys);
+    const updated = await confirmEvent(id, { session, hostToken }, body.keys, resolveAppBaseUrl(req));
     return NextResponse.json(updated);
   } catch (err) {
     return handleRouteError(err);
